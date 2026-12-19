@@ -1,108 +1,145 @@
 #!/usr/bin/env python3
 # encoding: utf-8
-import rospy
-from hiwonder_servo_msgs.msg import MultiRawIdPosDur
-from hiwonder_servo_controllers.bus_servo_control import set_servos
-from sensor_msgs.msg import Image
+import io
+import os
+import signal
+import subprocess
+import sys
+
 import cv2
 import numpy as np
-import io 
-from PIL import Image as PIL_Image
+import rclpy
+from rclpy.executors import MultiThreadedExecutor
+from sensor_msgs.msg import Image
+
 import panel as pn
 
-from JointsWidget import JointsWidget
-from LidarWidget import LidarWidget
-from DriveWidget import DriveWidget
-from snippets.html_camera_stream import HtmlCameraPanel
+from joints_widget import HiwonderArmNode, JointsWidget
+from drive_widget import DriveNode, DriveWidget
+from grip_widget import GripWidget
+# from lidar_widget import ScanNode, LidarWidget
+# panels/ is next to this folder
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from panels.html_camera_stream import HtmlCameraPanel, robot_host
+from camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS, GRIP_TOPIC
+from depth_colorizer import DepthColorizer
 
-import time
-
-import sys, select, os
-if os.name == 'nt':
-  import msvcrt, time
-else:
-  import tty, termios
 
 class RobotApp:
-    def __init__(self):
+    def __init__(self, port=22222):
+        self.port = port
+
+        rclpy.init()
+        # One executor for all nodes. MultiThreadedExecutor is required so the async
+        # service callbacks of the joints widget are processed while spinning.
+        self.executor = MultiThreadedExecutor()
+        self.arm_node = HiwonderArmNode()
+        self.drive_node = DriveNode()
+        self.depth_node = DepthColorizer()  # colored depth image for the camera pane
+        self.executor.add_node(self.arm_node)
+        self.executor.add_node(self.drive_node)
+        self.executor.add_node(self.depth_node)
+
+        self.build_panel()
+
+        # Grip suggestions need more than a second of calculation per image. They run in a process
+        # of their own (not stopped by Ctrl+C in this terminal, shutdown() does that).
+        self.grip_process = subprocess.Popen(
+            [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'grip_suggestion_node.py'),
+             '--no-service-check'],  # already done for the panel
+            start_new_session=True)
+
         try:
-            rospy.init_node('jetauto_panel_server')
-            rospy.loginfo('jetauto_panel_server node started')
-            ### build panel app
-            self.build_panel()
-
-            rospy.spin()
-        except rospy.ROSInterruptException:
+            self.executor.spin()
+        except KeyboardInterrupt:
             pass
-    
+        finally:
+            self.shutdown()
+
     def build_panel(self):
-        def app_wrapper():
-            self.stop_app_button = pn.widgets.Button(name="stop App")
-            self.app_funcitons_row = pn.Row(self.stop_app_button)
-            self.stop_app_button.on_click(self.stop_app_callback)
+        # The widgets publish and read from threads of their own, so they are created
+        # once here and not once per browser page.
+        self.stop_app_button = pn.widgets.Button(name="stop App")
+        self.stop_app_button.on_click(self.stop_app_callback)
+        self.app_functions_row = pn.Row(self.stop_app_button)
 
-            #self.lidar_widget = LidarWidget().panel()
-            #self.astra_image_panel = VideoWidget("/astra_cam/rgb/image_raw").panel()
-            self.astra_image_panel = HtmlCameraPanel("192.168.178.36","8080","/astra_cam/rgb/image_raw").panel()
-            self.drive_widget = DriveWidget().panel()
-            
-            self.drive_column = pn.Column(self.astra_image_panel,self.drive_widget)
+        # self.scan_node = ScanNode()
+        # self.executor.add_node(self.scan_node)
+        # self.lidar_widget = LidarWidget(self.scan_node).panel()
+        # self.astra_image_panel = VideoWidget(self.drive_node, RGB_TOPIC).panel()
+        self.astra_image_panel = HtmlCameraPanel(robot_host(), "8080", RGB_TOPIC).panel()
+        self.drive_widget = DriveWidget(self.drive_node)
+        self.drive_column = pn.Column(self.astra_image_panel, self.drive_widget.panel())
 
+        # self.usb_image_panel = VideoWidget(self.drive_node, DEPTH_TOPIC).panel()
+        self.usb_image_panel = HtmlCameraPanel(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS).panel()
+        self.joints_widget = JointsWidget(self.arm_node)
+        self.gripper_column = pn.Column(self.usb_image_panel, self.joints_widget.panel())
 
-            self.joints_widget = JointsWidget().panel()
-            #self.usb_image_panel = VideoWidget("/usb_cam/image_raw").panel()
-            self.usb_image_panel = HtmlCameraPanel("192.168.178.36","8080","/usb_cam/image_raw").panel()
-            
+        self.grip_image_panel = HtmlCameraPanel(robot_host(), "8080", GRIP_TOPIC, DEPTH_OPTIONS).panel()
+        self.grip_widget = GripWidget(self.arm_node, self.joints_widget)
+        self.grip_column = pn.Column(self.grip_image_panel, self.grip_widget.panel())
 
-            self.gripper_column = pn.Column(self.usb_image_panel,self.joints_widget)
+        self.operator_row = pn.Row(self.gripper_column,
+                                   # self.lidar_widget,
+                                   self.drive_column,
+                                   self.grip_column)
 
-            
-            self.operator_row = pn.Row(self.gripper_column,
-                                       #self.lidar_widget ,
-                                       self.drive_column)
-            
-            
-            self.col = pn.Column(self.app_funcitons_row,self.operator_row)
-        
-            return(self.col)
-            
-            ### actually start panel (wrapper to make periodic callback work)
-        self.app = pn.serve(app_wrapper,threaded=True, port = 22222 ,allow_websocket_origin = ["*"])
+        self.col = pn.Column(self.app_functions_row, self.operator_row)
 
-    def stop_app_callback(self,event):
+        self.app = pn.serve(self.col, threaded=True, port=self.port,
+                            allow_websocket_origin=["*"], show=False)
+
+    def stop_app_callback(self, event):
         print("stop app")
+        self.executor.shutdown()  # ends executor.spin() in __init__, which then cleans up
+
+    def shutdown(self):
+        # Let the drive loop send its final zero command while the node still exists
+        self.drive_widget._stop_event.set()
+        self.drive_widget.periodic_thread.join(timeout=1.0)
+        self.joints_widget._stop_event.set()
+        self.grip_widget.stop()
         self.app.stop()
+        self.grip_process.send_signal(signal.SIGINT)
+        try:
+            self.grip_process.wait(timeout=8.0)
+        except subprocess.TimeoutExpired:
+            self.grip_process.kill()
+        self.arm_node.destroy_node()
+        self.drive_node.destroy_node()
+        self.depth_node.destroy_node()
+        rclpy.try_shutdown()
 
-
-    
 
 class VideoWidget:
-    def __init__(self,image_topic,streaming=True):
-        self.image_topic = image_topic
-        rospy.Subscriber(self.image_topic, Image, self.process_image)
-        self.streaming=streaming
-        self.build_panel()
-        
-    def process_image(self,msg):
+    """Shows a ROS image topic by encoding every frame as JPEG. Currently unused, the
+    HtmlCameraPanel streams from the web video server instead."""
 
+    def __init__(self, ros_node, image_topic, streaming=True):
+        self.node = ros_node
+        self.image_topic = image_topic
+        self.streaming = streaming
+        self.node.create_subscription(Image, self.image_topic, self.process_image, 1)
+        self.build_panel()
+
+    def process_image(self, msg):
         if self.streaming:
             try:
                 # convert sensor_msgs/Image to OpenCV Image
-                ros_image = msg
-                rgb_image = np.ndarray(shape=(ros_image.height, ros_image.width, 3), dtype=np.uint8, buffer=ros_image.data) # 原始 RGB 画面
+                rgb_image = np.ndarray(shape=(msg.height, msg.width, 3), dtype=np.uint8, buffer=msg.data)  # raw RGB frame
                 image = cv2.cvtColor(rgb_image, cv2.COLOR_RGB2BGR)
                 is_success, buffer = cv2.imencode(".jpg", image)
                 self.usb_image_io = io.BytesIO(buffer)
                 self.update_image()
 
             except Exception as err:
-                print(err)
+                self.node.get_logger().warn(f'Image error: {err}', throttle_duration_sec=5.0)
 
-    
-    def start_callback(self,event):
+    def start_callback(self, event):
         self.streaming = True
 
-    def stop_callback(self,event):
+    def stop_callback(self, event):
         self.streaming = False
 
     def build_panel(self):
@@ -112,22 +149,22 @@ class VideoWidget:
         self.stop_button = pn.widgets.Button(name="Stop")
         self.stop_button.on_click(self.stop_callback)
 
-        self.row = pn.Row(self.start_button,self.stop_button)
-        self.image_pane = pn.pane.image.PNG(width=640, height = 480)
-        self.col = pn.Column(self.row,self.image_pane)
+        self.row = pn.Row(self.start_button, self.stop_button)
+        self.image_pane = pn.pane.image.PNG(width=640, height=480)
+        self.col = pn.Column(self.row, self.image_pane)
 
     def update_image(self):
-        
         try:
-            self.image_pane.object = self.usb_image_io 
+            self.image_pane.object = self.usb_image_io
 
         except Exception as e:
-            print(e)
+            self.node.get_logger().warn(f'Image update error: {e}', throttle_duration_sec=5.0)
 
     def panel(self):
         return self.col
-    
+
 
 if __name__ == '__main__':
-    
+    from robot_services import ensure_robot_services
+    ensure_robot_services(kinematics=True)  # controller, camera stream, lidar, IK / FK
     RobotApp()

@@ -1,2 +1,133 @@
 # jetauto_matthias
-scripts and programs for use with a hiwonder jetauto-pro robot
+scripts and programs for use with a hiwonder ROS Orin Pro (previously jetauto-pro) robot
+
+# Startup
+
+The scripts in `scripts/` (panel server, joints / drive / lidar widget, camera snippet) check at start,
+whether the ROS 2 services they need are running (`scripts/robot_services.py`). Missing ones are started,
+with their output in `/tmp/jetauto_bringup.log` and `/tmp/jetauto_kinematics.log`, and stopped again when the script ends.
+Services that were already running are never touched. So steps 2 and 3 are only needed to run the stack by hand.
+
+Run each step in its own terminal (zsh, so that `~/.zshrc` sources ROS 2 Humble and `~/ros2_ws`).
+Start them in this order, every step needs the previous one.
+
+## 1. Stop the automatic start
+
+The robot starts its own app stack at boot (`start_app_node.service`, which runs `ros2 launch bringup bringup.launch.py`).
+Stop it, if you want to start the stack yourself:
+
+```
+sudo systemctl stop start_app_node.service
+```
+
+## 2. Start ROS 2 services
+
+```
+ros2 launch bringup bringup.launch.py
+```
+
+This starts, among others, the servo / chassis controller, the depth camera, the lidar, the gamepad control, `rosbridge` (port 9090),
+the `web_video_server` (port 8080, used for the camera images in the panel) and the arm's initial pose.
+
+## 3. Start the kinematics service
+
+```
+ros2 launch kinematics kinematics_node.launch.py
+```
+
+Needed for the y / z / alpha / phi sliders of the joints widget (inverse and forward kinematics).
+Start it after step 2: it waits for `/controller_manager/init_finish`.
+
+## 4. Start the control panel
+
+```
+cd ~/jetauto_matthias/scripts
+../.venv/bin/python jetauto_panel_server.py
+```
+
+Then open `http://<robot-ip>:22222` in a browser.
+The `.venv` holds `panel`, but not ROS, so start it from a shell where ROS 2 is sourced (see above).
+Ctrl+C or the "stop App" button stops it, the chassis gets a last zero velocity command.
+
+The camera panes show the depth camera's RGB image (`/depth_cam/rgb0/image_raw`) and a colored depth image,
+streamed by the web video server of step 2 on port 8080. The colored depth image comes from `scripts/depth_colorizer.py`
+(a node that the panel server starts itself, it can also run alone), because the web video server would only deliver
+the raw 16 bit depth as an almost black 8 bit image. The node makes the JPEGs itself and the web video server
+forwards them unchanged (`type=ros_compressed`), which keeps the delay low (about 75 ms for a frame in the browser's
+direction, instead of 600 ms when the server converts the raw image).
+
+Colors: a rainbow (red - yellow - green - cyan - blue - magenta - red) that repeats every 256 mm, so about 6 color
+steps per millimetre, and fades to 50 % brightness at 4 m. Black means no depth reading. Parameters of the node
+(`ros2 run`-style `--ros-args -p cycle_mm:=128`): `cycle_mm`, `far_mm`, `far_brightness`, `jpeg_quality`.
+The browser load is about 0.6 MB/s for this pane.
+The panes load the images from the robot's own address (detected automatically). If the images stay empty, because
+you opened the panel through another interface than the default network, set it by hand:
+`JETAUTO_HOST=<address> ../.venv/bin/python jetauto_panel_server.py`.
+
+### Grip suggestions
+
+The third camera pane shows where objects could be gripped (`scripts/grip_suggestion_node.py`, started and stopped by the
+panel server as a process of its own). The picture itself only looks at the images and **does not move the robot**. A new picture takes
+2 - 3 seconds, so let the arm stand still. The rules are in [grip_conditions.md](grip_conditions.md).
+
+- rectangles: the two fingers seen from above, completely open, with the rank and the grip width
+- green: good, yellow: doubtful, red: not grippable
+- white: outline of the object, magenta cross: estimated center of gravity
+
+On a saved scene (`rgb.png`, `depth.png`, `camera_info.json`), this prints all grips and writes `grips.png`:
+
+```
+cd ~/jetauto_matthias/scripts
+../.venv/bin/python grip_suggestion.py ../data/example_scene
+```
+
+Tests: `cd ~/jetauto_matthias && .venv/bin/python -m unittest discover tests` (with ROS 2 sourced, otherwise the tests of
+the gripping are skipped; they use a simulated arm, nothing moves)
+
+### Gripping
+
+Below the grip suggestions, the panel can grip (`scripts/grip_widget.py`). **These buttons move the arm.** Keep the area
+free and the mouse on "STOP arm". The camera does not see the gripper and has no depth close to an object, so one
+image is taken at the imaging position and everything after that is calculated from it.
+
+1. "Imaging position": the arm returns to the position stored in `config/grip_config.json`. The gripper stays as it is.
+2. "Find grips": takes one image and lists the objects. The picture below shows the numbers that belong to this list
+   (not the numbers of the live picture above). Gray ones are out of reach, the list says how far to drive.
+3. "Go above": the completely open gripper stops about 5 cm above the object. Nothing is gripped yet.
+   If it is not centered, correct with "forward", "back", "left", "right", "up", "down" (2 mm each, seen from the robot).
+   The correction is saved and used for all later grips.
+4. "Grip": opens completely, goes down, closes, lifts and reports whether something is between the fingers.
+   The fingertips swing about 2 cm forward while closing, so they only reach their final depth when closed.
+5. "Put down": puts the object back at the same place, seen from the robot, and opens completely.
+   With a value in "Put down at angle", the gripper is turned before going down, to put objects down in one direction.
+   The angle is the direction in which the fingers close, seen from above: 0° = forward / back, 90° = left / right,
+   counted towards the left. "Grip" shows the angle it gripped at. Leave the field empty to put it down as gripped.
+   Only the place where the object was is known to be free, not the area around it.
+
+Do not drive between the image and the grip (the panel then asks for a new image), and do not move the objects.
+The arm goes down in one motion. If it then is not
+where it should be because something blocks it, it goes back up. "STOP arm" leaves the arm where it is, it does not switch
+the servos off. Sliders and joysticks of the arm are ignored while one of these buttons works.
+
+The calculation is in `scripts/grip_plan.py` (way of the gripper) and `scripts/arm_geometry.py` (arm, camera and
+gripper, from the URDF). Not considered: other objects beside the way of the gripper, except that it passes above the
+highest one.
+
+### Folders
+
+- `scripts/`: everything for this robot (ROS nodes, widgets, gripping), started from there
+- `panels/`: reusable Panel components without robot logic: `joystick_panel.py` (joystick), `html_camera_stream.py`
+  (stream of a web video server). Each runs alone as a demo: `../.venv/bin/python ../panels/joystick_panel.py`
+
+### Single widgets
+
+Each widget also runs on its own, instead of the whole panel:
+
+| Script | Content | Port |
+|---|---|---|
+| `scripts/joints_widget.py` | arm: servo sliders 1-5, grip, y / z / alpha / phi with joysticks | 22222 |
+| `scripts/drive_widget.py` | chassis joysticks, publishes `/controller/cmd_vel` | 22221 |
+| `scripts/lidar_widget.py` | lidar scan from `/scan` | 22221 |
+
+Do not start a standalone widget and the panel server at the same time: they use the same ports, and
+two drive widgets would both publish to `/controller/cmd_vel`.

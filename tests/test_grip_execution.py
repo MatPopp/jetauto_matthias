@@ -1,0 +1,306 @@
+"""Planning and execution of grips with a simulated arm. Nothing real is moved.
+
+The tests of the execution need a shell where ROS 2 is sourced, they are skipped otherwise.
+"""
+import json
+import math
+import os
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+import numpy as np
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+sys.path.insert(0, os.path.join(ROOT, 'scripts'))
+import arm_geometry as geo
+from grip_plan import plan_grip, safe_way, to_base
+
+try:
+    import grip_widget as gw
+except ImportError:
+    gw = None
+
+IMAGING = (521, 361, 310, 72, 515)
+
+
+def grip_at(x, y, height, width, closing_deg=90.0, rating='good', drop=None):
+    """Grip of an object of this height on the floor at x, y (base_link)."""
+    pose = geo.camera_pose(IMAGING)
+    point = pose[:3, :3].T @ (np.array([x, y, geo.FLOOR_Z + height]) - pose[:3, 3])
+    a = math.radians(closing_deg)
+    direction = pose[:3, :3].T @ np.array([math.cos(a), math.sin(a), 0])
+    return {'object_index': 0, 'center': [320, 200], 'angle': math.degrees(math.atan2(direction[1], direction[0])),
+            'width': width, 'depth': point[2], 'drop': height if drop is None else drop, 'point': point.tolist(),
+            'score': 0.9, 'scores': {}, 'rating': rating, 'problems': []}
+
+
+class Geometry(unittest.TestCase):
+    def test_same_as_tf_of_the_robot(self):
+        # tf base_link -> gripper_link, read from the robot for these servo positions
+        np.testing.assert_allclose(geo.gripper_pose((520, 364, 317, 68, 515))[:3, 3], (176, 12, 224), atol=1)
+
+    def test_floor_in_the_example_image(self):
+        import cv2
+        depth = cv2.imread(os.path.join(ROOT, 'data/example_scene/depth.png'), cv2.IMREAD_UNCHANGED).astype(float)
+        with open(os.path.join(ROOT, 'data/example_scene/camera_info.json')) as f:
+            k = json.load(f)['k']
+        for u, v in ((60, 350), (560, 350), (560, 300), (200, 330), (30, 300)):
+            d = np.median(depth[v - 4:v + 5, u - 4:u + 5])
+            z = to_base(((u - k[2]) / k[0] * d, (v - k[5]) / k[4] * d, d), IMAGING)[2]
+            self.assertAlmostEqual(z, geo.FLOOR_Z, delta=3, msg=f'pixel {u}, {v}')
+
+    def test_solve(self):
+        for x, y, z, closing, tilt in ((190, 0, -20, 90, 0), (200, 40, 10, 20, 0), (240, -50, -15, 130, 20)):
+            c = np.array([math.cos(math.radians(closing)), math.sin(math.radians(closing)), 0])
+            q = geo.solve((x, y, z), c, tilt, 20, IMAGING)
+            self.assertIsNotNone(q)
+            np.testing.assert_allclose(geo.tip_position(q, 20), (x, y, z), atol=0.5)
+            pose = geo.gripper_pose(q)
+            self.assertAlmostEqual(math.degrees(math.acos(-pose[2, 0])), tilt, delta=0.5)
+            if tilt == 0:
+                self.assertGreater(abs(pose[:3, 1] @ c), 0.999)
+        self.assertIsNone(geo.solve((300, 0, -20), (0, 1, 0), 0, 20, IMAGING))
+
+    def test_opening(self):
+        for mm in (5, 20, 40, 57):
+            self.assertAlmostEqual(geo.pulse_to_opening(geo.opening_to_pulse(mm)), mm, delta=0.3)
+        self.assertGreater(geo.opening_to_pulse(5), geo.opening_to_pulse(40))
+
+
+class Planning(unittest.TestCase):
+    def test_goes_straight_down_to_the_object(self):
+        plan = plan_grip(grip_at(190, 10, 29, 29), IMAGING)
+        self.assertEqual(plan.problem, '')
+        self.assertEqual(plan.tilt, 0)
+        tips = np.array([geo.tip_position(q, 29) for q in plan.path])
+        np.testing.assert_allclose(tips[:, :2], np.tile((190, 10), (len(tips), 1)), atol=1)
+        self.assertTrue((np.diff(tips[:, 2]) < 0).all())
+        self.assertAlmostEqual(tips[0, 2] - plan.top[2], 30, delta=1)
+
+    def test_never_into_the_floor(self):
+        for height, width in ((6, 5), (12, 11), (12, 40), (30, 30), (60, 20)):
+            plan = plan_grip(grip_at(195, -20, height, width), IMAGING)
+            self.assertEqual(plan.problem, '', msg=f'{height} mm high')
+            for q in np.linspace(*plan.path, 10):
+                self.assertGreater(geo.tip_position(q, width)[2], geo.FLOOR_Z + 2)
+                # Not even if there is nothing that stops the fingers
+                self.assertGreater(geo.tip_position(q, geo.pulse_to_opening(plan.close_pulse))[2], geo.FLOOR_Z - 0.5)
+
+    def test_refused(self):
+        self.assertIn('not grippable', plan_grip(grip_at(190, 0, 30, 30, rating='not grippable'), IMAGING).problem)
+        self.assertIn('wide', plan_grip(grip_at(190, 0, 30, 56), IMAGING).problem)
+        self.assertIn('flat', plan_grip(grip_at(190, 0, 2, 20), IMAGING).problem)
+        far = plan_grip(grip_at(330, 0, 30, 30), IMAGING)
+        self.assertIn('forward', far.problem)
+        self.assertFalse(far.path)
+
+    def test_tall_neighbor(self):
+        plan = plan_grip(grip_at(190, 10, 12, 12), IMAGING, highest_z=geo.FLOOR_Z + 50)
+        self.assertEqual(plan.problem, '')
+        self.assertGreater(geo.tip_position(plan.path[0], 12)[2], geo.FLOOR_Z + 58)
+
+    def test_correction_moves_the_gripper(self):
+        a = plan_grip(grip_at(190, 10, 29, 29), IMAGING)
+        b = plan_grip(grip_at(190, 10, 29, 29), IMAGING, correction=(-8, 4, 6))
+        opening = 29
+        np.testing.assert_allclose(geo.tip_position(b.path[-1], opening) - geo.tip_position(a.path[-1], opening),
+                                   (-8, 4, 6), atol=0.7)
+
+    def test_way_back_lifts_first(self):
+        plan = plan_grip(grip_at(190, 10, 12, 12), IMAGING)
+        way = safe_way(plan.path[-1], IMAGING, IMAGING, 4)
+        self.assertIsNotNone(way)
+        np.testing.assert_allclose(way[-1], IMAGING)
+        first = geo.tip_position(plan.path[-1] + (way[0] - plan.path[-1]) * 0.3, 4)
+        self.assertLess(np.abs(first[:2] - (190, 10)).max(), 10)
+
+
+class FakeArm:
+    """Servos that sag a little, with an object between the fingers or an obstacle below them."""
+    cb_group = None
+
+    def __init__(self, start=IMAGING, object_width=None, blocked_below=None):
+        self.pos = {**dict(zip(range(1, 6), map(float, start))), 10: 325.0}
+        self.object_width, self.blocked_below = object_width, blocked_below
+        self.log = []
+
+    def send_servos(self, duration, targets):
+        targets = dict(targets)
+        self.log.append((time.monotonic(), targets))
+        if 10 in targets:
+            pulse = targets[10]
+            if self.object_width is not None:
+                pulse = min(pulse, geo.opening_to_pulse(self.object_width))
+            self.pos[10] = pulse
+        if 1 in targets:
+            sag = {1: 0, 2: -3, 3: -6, 4: 4, 5: 0}
+            new = {i: targets[i] + sag[i] for i in range(1, 6)}
+            if self.blocked_below is None or \
+                    geo.tip_position([new[i] for i in range(1, 6)], 20)[2] > self.blocked_below:
+                self.pos.update(new)
+
+    def query_servo_positions(self, ids, callback):
+        reply = types.SimpleNamespace(success=True, state=[
+            types.SimpleNamespace(position=[int(round(self.pos[i]))]) for i in ids])
+        threading.Thread(target=callback, args=(types.SimpleNamespace(result=lambda: reply),)).start()
+
+    def tip(self, opening=20):
+        return geo.tip_position([self.pos[i] for i in range(1, 6)], opening)
+
+    def create_client(self, *args, **kwargs):
+        pass
+
+    create_subscription = create_client
+
+    def get_logger(self):
+        return types.SimpleNamespace(info=lambda text: None)
+
+
+class FakeJoints:
+    def __init__(self):
+        self.paused, self.shown = False, None
+
+    def pause(self):
+        self.paused = True
+
+    def resume(self, targets):
+        self.paused, self.shown = False, targets
+
+
+@unittest.skipIf(gw is None, 'ROS 2 is not sourced')
+class Execution(unittest.TestCase):
+    def make(self, grip=None, **kwargs):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = os.path.join(folder.name, 'config.json')
+        with open(config, 'w') as f:
+            json.dump({'imaging_pose': IMAGING, 'correction_mm': [0, 0, 0]}, f)
+        self.arm, self.joints = FakeArm(**kwargs), FakeJoints()
+        w = gw.GripWidget(self.arm, self.joints, config)
+        w.image_pulses = np.array(IMAGING, float)
+        w.plans = [w.plan(grip or grip_at(190, 10, 29, 29))]
+        w.select.options = {'1': 0}
+        w.select.value = 0
+        return w
+
+    def do(self, w, action, stop_after=None):
+        w.run(action.__name__, action)
+        if stop_after:
+            time.sleep(stop_after)
+            w.stop()
+        self.assertTrue(w.busy.acquire(timeout=60))
+        w.busy.release()
+        return w.status.object
+
+    def test_grip_put_down_and_back(self):
+        w = self.make(object_width=29)
+        text = self.do(w, w.grip)
+        self.assertIn('Holding', text)
+        self.assertGreater(self.arm.tip()[2], 25)
+        # completely open all the way down
+        first_low = next(i for i, (_, t) in enumerate(self.arm.log) if 1 in t and
+                         geo.tip_position([t[i] for i in range(1, 6)], 21)[2] < 25)
+        self.assertEqual([t[10] for _, t in self.arm.log[:first_low] if 10 in t][-1], geo.GRIPPER_OPEN)
+        after = [t[10] for _, t in self.arm.log[first_low:] if 10 in t]
+        self.assertGreater(after[0], geo.GRIPPER_OPEN)      # next gripper command: closing
+        lowest = min((geo.tip_position([t[i] for i in range(1, 6)], 21)[2] for _, t in self.arm.log if 1 in t))
+        self.assertGreater(lowest, geo.FLOOR_Z)
+        # The slider keeps squeezing with a limit, it must not take over the position of the stopped fingers
+        squeezing = geo.opening_to_pulse(29) + gw.ArmMover.SQUEEZE
+        self.assertAlmostEqual(self.joints.shown[10], squeezing, delta=2)
+        self.assertFalse(self.joints.paused)
+
+        self.assertIn('put it down', self.do(w, w.go_above))
+        self.do(w, w.go_imaging)
+        self.assertAlmostEqual(self.joints.shown[10], squeezing, delta=2)
+        self.assertLess(max(abs(self.arm.pos[i + 1] - IMAGING[i]) for i in range(5)), 3)   # in spite of the sagging
+        self.assertEqual(self.arm.pos[10], geo.opening_to_pulse(29))      # still holding
+        self.assertIn('Put down', self.do(w, w.put_down))
+        self.assertEqual(self.arm.pos[10], geo.GRIPPER_OPEN)
+        self.assertIsNone(w.held)
+
+    def test_position_above_the_object(self):
+        w = self.make()
+        self.do(w, w.go_above)
+        np.testing.assert_allclose(self.arm.tip(21)[:2], (190, 10), atol=2)
+        before = self.arm.tip(21)
+        w.run('nudge', lambda: w.nudge((0, 6, 0)))
+        self.assertTrue(w.busy.acquire(timeout=30))
+        w.busy.release()
+        np.testing.assert_allclose(self.arm.tip(21) - before, (0, 6, 0), atol=1.5)
+        with open(w.config_file) as f:
+            self.assertEqual(json.load(f)['correction_mm'], [0, 6, 0])
+
+    def test_nothing_gripped(self):
+        w = self.make()
+        self.assertIn('without resistance', self.do(w, w.grip))
+        self.assertIn('without resistance', self.do(w, w.put_down))     # says why
+        self.assertIsNone(w.held)
+        self.assertGreater(self.arm.tip()[2], 25)
+
+    def test_other_width_than_expected(self):
+        # Measured on the robot: 31 mm instead of 23. Thinner than expected has to be noticed as well
+        for real in (31, 12):
+            w = self.make(grip=grip_at(190, 10, 29, 23), object_width=real)
+            self.assertIn('Holding', self.do(w, w.grip))
+            self.assertIn('Put down', self.do(w, w.put_down))
+
+    def test_put_down_turned(self):
+        for angle in (0, 45, 90, 150):
+            w = self.make(grip=grip_at(210, 10, 29, 29), object_width=29)
+            self.assertIn('Holding', self.do(w, w.grip))
+            w.put_angle.value = angle
+            self.assertIn(f'Put down at {angle}°', self.do(w, w.put_down))
+            q = w.mover.arm
+            closing = geo.gripper_pose(q)[:3, 1]
+            self.assertAlmostEqual(math.degrees(math.atan2(closing[1], closing[0])) % 180, angle, delta=1.5)
+            np.testing.assert_allclose(geo.tip_position(w.plans[0].path[1], 29)[:2],
+                                       geo.tip_position(np.linspace(*w.plans[0].path, 2)[1], 29)[:2], atol=0.1)
+
+    def test_put_down_turned_refused_near_the_robot(self):
+        w = self.make(object_width=29)          # 190 mm in front: the rear finger would touch the robot at 0°
+        self.do(w, w.grip)
+        w.put_angle.value = 0
+        self.assertIn('touches the robot', self.do(w, w.put_down))
+        self.assertIsNotNone(w.held)
+
+    def test_opened_with_the_slider(self):
+        w = self.make(object_width=29)
+        self.do(w, w.grip)
+        self.arm.pos[10] = 300
+        self.assertIn('was opened', self.do(w, w.put_down))
+
+    def test_blocked_on_the_way_down(self):
+        w = self.make(blocked_below=8)
+        self.assertIn('blocked', self.do(w, w.grip))
+        self.assertGreater(self.arm.tip()[2], 25)
+
+    def test_stop(self):
+        w = self.make(object_width=29)
+        text = self.do(w, w.grip, stop_after=1.0)
+        self.assertIn('Stopped', text)
+        self.assertLess(self.arm.log[-1][0] - self.arm.log[0][0], 1.4)
+        count = len(self.arm.log)
+        time.sleep(0.5)
+        self.assertEqual(len(self.arm.log), count)
+
+    def test_not_after_driving(self):
+        w = self.make()
+        w.driven = True
+        self.assertIn('driven', self.do(w, w.grip))
+        self.assertFalse(self.arm.log)
+
+    def test_speed_limit(self):
+        w = self.make(object_width=29)
+        self.do(w, w.grip)
+        arm = [t for _, t in self.arm.log if 1 in t]
+        jumps = [max(abs(a[i] - b[i]) for i in range(1, 6)) for a, b in zip(arm, arm[1:])]
+        self.assertLess(max(jumps), 60)   # servo steps in 0.1 s
+
+
+if __name__ == '__main__':
+    unittest.main()

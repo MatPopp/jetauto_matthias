@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+# encoding: utf-8
+"""Geometry of the arm, its camera and its gripper: servo positions <-> positions in space.
+
+No ROS and no robot motion in here. Lengths in mm, frame "base_link": x forward, y left, z up, the floor is
+at z = -25. Servo positions are the raw values 0 - 1000 (240 degrees), in the order of the servos 1 - 5.
+
+Everything comes from one model, so that a point seen by the camera and the fingertips fit together:
+~/ros2_ws/src/simulations/rosorin_description/urdf/pro/{arm,depth_camera,gripper}.urdf.xacro
+(Hiwonder's kinematics service uses slightly other lengths and another origin.)
+"""
+import math
+
+import numpy as np
+
+FLOOR_Z = -25.0                       # base_link is 25 mm above the floor
+DEG_PER_PULSE = 0.24
+SERVO_MIN, SERVO_MAX = 5, 995
+
+# (position, rpy, axis) of the joints 1 - 5 in the frame of the previous link
+_JOINTS = (
+    ((46.62, 0.075437, 160.44), (0.0087266, 0, 0), (-5.4513e-05, -0.0087266, -0.99996)),
+    ((0.012011, 18.766, 30.345), (0, 0, 0), (0, 0.99996, -0.0087265)),
+    ((0.25563, 0.74282, 85.13), (0, 0, 0), (0, 1, 0)),
+    ((-0.56892, 0.74297, 85.147), (0, 0, 0), (0, 1, 0)),
+    ((-1.0116, -18.014, 55.77), (0, 0, 0), (0, 0, -1)),
+)
+# Gripper frame on link 5: x = direction of approach, y = closing direction
+_GRIPPER = ((0, 0, 3.0019), (-3.1416, -1.5681, 3.1416))
+# Camera housing on link 4, then the image frame: x = right, y = down, z = viewing direction
+_CAMERA = (((-36.369, -18.1, 46.638), (-1.5621, -1.5621, 1.5708)),
+           ((22.511, -1.0257, 5.1917), (0, 0, 0)),
+           ((0, 0, 0), (-math.pi / 2, 0, -math.pi / 2)))
+# The camera looks a bit tilted compared with the model: measured from the (flat) floor in two images.
+# Rotation vector in the image frame, degrees.
+_CAMERA_TILT = (3.19, 1.65, 0.0)
+
+# Gripper servo (10) -> opening between the fingers. Formula of Hiwonder (set_gripper_size), it agrees with
+# the 3D model within 3 mm
+_OPENING_PULSE = (200, 300, 400, 450, 500, 550, 600, 650, 700)
+_OPENING_MM = (60.8, 57.9, 49.3, 43.2, 36.1, 28.0, 19.3, 10.2, 0.8)
+GRIPPER_OPEN = 200                     # completely open
+GRIPPER_CLOSED = 665                   # the servo is set to stop at 670, that leaves about 7 mm
+# Opening -> distance of the fingertips from the gripper frame (3D model): they move forward while closing
+_TIP_OPENING = (0.0, 11.3, 25.0, 37.1, 47.0, 53.9, 57.4)
+_TIP_DISTANCE = (108.1, 107.6, 105.3, 101.3, 96.0, 89.7, 82.7)
+_TIP_SIDE = 1.5                       # middle of the fingertip in z direction of the gripper frame
+
+# Front of the robot: up to this height it reaches this far forward (from the 3D model)
+_CHASSIS_FRONT = ((31, 142), (60, 128), (150, 96), (210, 81))
+_CHASSIS_HALF_WIDTH = 106
+
+
+def _rpy(roll, pitch, yaw):
+    (cr, sr), (cp, sp), (cy, sy) = ((math.cos(a), math.sin(a)) for a in (roll, pitch, yaw))
+    return (np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @
+            np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]) @
+            np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]]))
+
+
+def _turn(axis, angle):
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    return np.eye(3) + math.sin(angle) * k + (1 - math.cos(angle)) * k @ k
+
+
+def _transform(position, rotation):
+    t = np.eye(4)
+    t[:3, :3], t[:3, 3] = rotation, position
+    return t
+
+
+_JOINT_FRAMES = [(_transform(p, _rpy(*r)), a) for p, r, a in _JOINTS]
+_GRIPPER_FRAME = _transform(_GRIPPER[0], _rpy(*_GRIPPER[1]))
+_CAMERA_HOUSING = _transform(_CAMERA[0][0], _rpy(*_CAMERA[0][1])) @ _transform(_CAMERA[1][0], _rpy(*_CAMERA[1][1]))
+_tilt = np.radians(_CAMERA_TILT)
+_CAMERA_FRAME = (_CAMERA_HOUSING @ _transform(_CAMERA[2][0], _rpy(*_CAMERA[2][1])) @
+                 _transform((0, 0, 0), _turn(_tilt, np.linalg.norm(_tilt))))
+
+
+def link_pose(pulses, joints):
+    """4x4 pose of the link after the first `joints` joints, in base_link."""
+    t = np.eye(4)
+    for pulse, (frame, axis) in list(zip(pulses, _JOINT_FRAMES))[:joints]:
+        t = t @ frame @ _transform((0, 0, 0), _turn(axis, math.radians((500 - pulse) * DEG_PER_PULSE)))
+    return t
+
+
+def gripper_pose(pulses):
+    return link_pose(pulses, 5) @ _GRIPPER_FRAME
+
+
+def camera_pose(pulses):
+    """Pose of the image frame. The camera hangs on link 4, servo 5 does not turn it."""
+    return link_pose(pulses, 4) @ _CAMERA_FRAME
+
+
+def opening_to_pulse(mm):
+    return int(round(float(np.interp(-mm, [-v for v in _OPENING_MM], _OPENING_PULSE))))
+
+
+def pulse_to_opening(pulse):
+    return float(np.interp(pulse, _OPENING_PULSE, _OPENING_MM))
+
+
+def tip_offset(opening):
+    """Middle between the fingertips in the gripper frame, for an opening in mm."""
+    return np.array([float(np.interp(opening, _TIP_OPENING, _TIP_DISTANCE)), 0.0, _TIP_SIDE])
+
+
+def opening_for_reach(reach):
+    """Smallest opening at which the fingertips are not further than `reach` from the gripper frame."""
+    return float(np.interp(-reach, [-v for v in _TIP_DISTANCE], _TIP_OPENING))
+
+
+def tip_position(pulses, opening):
+    pose = gripper_pose(pulses)
+    return pose[:3, :3] @ tip_offset(opening) + pose[:3, 3]
+
+
+def approach_direction(yaw, tilt_deg):
+    """Straight down for tilt 0, positive = the fingertips point away from the robot."""
+    t = math.radians(tilt_deg)
+    return np.array([math.sin(t) * math.cos(yaw), math.sin(t) * math.sin(yaw), -math.cos(t)])
+
+
+def solve(position, closing, tilt_deg, opening, start):
+    """Servo positions 1 - 5 that put the fingertips at `position`, or None if out of reach.
+
+    closing: wanted closing direction (the sign does not matter), tilt_deg: see approach_direction().
+    start: servo positions to start the search from, the solution nearest to them is wanted.
+    """
+    position, closing = np.asarray(position, float), np.asarray(closing, float)
+    offset = tip_offset(opening)
+
+    def error(q):
+        pose = gripper_pose(q)
+        approach, close = pose[:3, 0], pose[:3, 1]
+        yaw = -math.radians((500 - q[0]) * DEG_PER_PULSE)
+        forward = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+        side = np.cross(approach, closing)
+        return np.concatenate([pose[:3, :3] @ offset + pose[:3, 3] - position,
+                               [100 * (math.atan2(approach @ forward, -approach[2]) - math.radians(tilt_deg)),
+                                100 * float(close @ side) / max(1e-6, np.linalg.norm(side))]])
+
+    # Quick check: the wrist (joint 4) can be at most two link lengths away from the shoulder (joint 2)
+    yaw = math.atan2(position[1], position[0] - _JOINTS[0][0][0])
+    wrist = position - approach_direction(yaw, tilt_deg) * (offset[0] + 58.8)
+    if np.linalg.norm(wrist - (_JOINTS[0][0][0], 0, 190.8)) > 173:
+        return None
+
+    q = np.array(start, float)
+    q[0] = 500 + math.degrees(yaw) / DEG_PER_PULSE
+    e = error(q)
+    for _ in range(30):
+        if np.abs(e).max() < 0.05:
+            break
+        jacobian = np.stack([(error(q + d) - e) for d in np.eye(5)], 1)
+        # damped, so that it stays calm near the limit of the reach
+        step = np.linalg.solve(jacobian.T @ jacobian + 1e-3 * np.eye(5), -jacobian.T @ e)
+        q = q + step * min(1.0, 60 / max(1e-9, np.abs(step).max()))
+        e = error(q)
+    if np.abs(e).max() > 0.5:
+        return None
+    # Half a turn of the gripper is the same grip. Take the one nearer to the middle of servo 5.
+    half_turn = 180 / DEG_PER_PULSE
+    q[4] = (q[4] - 500 + half_turn / 2) % half_turn - half_turn / 2 + 500
+    if q.min() < SERVO_MIN or q.max() > SERVO_MAX:
+        return None
+    return q
+
+
+def _corners(x, y, z):
+    return np.array([(a, b, c, 1.0) for a in x for b in y for c in z])
+
+
+# In the gripper frame, from the 3D model
+_PALM = _corners((-3, 48), (-32, 24), (-42, 11))
+_FINGERS = np.concatenate([_corners((9, 83), (-48, 48), (-5, 8)),        # elbows of the open fingers
+                           _corners((83, 90), (-39, 39), (-2, 5))])      # open fingertips
+# In the frame of the camera housing
+_HOUSING = _corners((-21, 0), (-38, 39), (-12, 11))
+
+
+def collision(pulses, tip_reach=None, floor_z=FLOOR_Z, floor_margin=3.0, chassis_margin=5.0):
+    """Reason why this pose touches the floor or the robot itself, or None.
+
+    tip_reach: distance of the fingertips from the gripper frame, default = the longest possible.
+    Other objects in the surroundings are not known here.
+    """
+    gripper = gripper_pose(pulses)
+    reach = _TIP_DISTANCE[0] if tip_reach is None else tip_reach
+    tip = gripper @ np.array([reach, 0, _TIP_SIDE, 1.0])
+    points = np.concatenate([(_PALM @ gripper.T)[:, :3],
+                             (_HOUSING @ (link_pose(pulses, 4) @ _CAMERA_HOUSING).T)[:, :3], tip[None, :3]])
+    if points[:, 2].min() < floor_z + floor_margin - 0.5:
+        return 'touches the floor'
+    for x, y, z in np.concatenate([points, (_FINGERS @ gripper.T)[:, :3]]):
+        front = next((f for top, f in _CHASSIS_FRONT if z < top), None)
+        if front is not None and x < front + chassis_margin and abs(y) < _CHASSIS_HALF_WIDTH:
+            return 'touches the robot'
+    return None
