@@ -1,0 +1,189 @@
+"""Grip Object: the choice of the clicked object, and the whole chain with the real grip widget on a simulated arm.
+Nothing real moves."""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+
+import cv2
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
+import arm_geometry as geo
+import object_tracker as ot
+from test_click_target import K, pixel_of
+from test_grip_execution import FakeArm, FakeJoints, IMAGING, grip_at
+
+try:
+    import grip_widget as gw
+    import grip_object as go
+except ImportError:
+    gw = go = None
+
+
+class Nearest(unittest.TestCase):
+    def labels(self):
+        labels = np.zeros((400, 640), np.uint16)
+        labels[100:140, 100:140] = 1
+        labels[200:230, 400:430] = 2
+        return labels
+
+    def test_inside_an_object(self):
+        self.assertEqual(go.nearest_object(self.labels(), (120, 120), 1.0), (0, 0.0))
+        self.assertEqual(go.nearest_object(self.labels(), (410, 210), 1.0), (1, 0.0))
+
+    def test_beside_an_object_with_the_distance_in_mm(self):
+        index, distance = go.nearest_object(self.labels(), (150, 120), 0.7)         # 11 px from the object 0 (x 139)
+        self.assertEqual(index, 0)
+        self.assertAlmostEqual(distance, 11 * 0.7, delta=0.01)
+
+    def test_the_nearer_one_wins_and_scale_is_per_object(self):
+        self.assertEqual(go.nearest_object(self.labels(), (390, 215), 1.0)[0], 1)
+        # the object 1 is nearer in pixels (10) but each pixel is 5 mm there: 50 mm, the object 0 is 250 px = 250 mm away
+        index, distance = go.nearest_object(self.labels(), (390, 215), {0: 1.0, 1: 5.0})
+        self.assertEqual((index, distance), (1, 50.0))
+
+    def test_empty(self):
+        self.assertEqual(go.nearest_object(np.zeros((10, 10), np.uint16), (5, 5), 1.0), (None, None))
+
+
+class FakeCapture:
+    """The service of grip_suggestion_node.py"""
+    def __init__(self, scene):
+        self.scene = scene
+
+    def wait_for_service(self, timeout_sec=0):
+        return True
+
+    def call_async(self, request):
+        reply = types.SimpleNamespace(success=True, message=json.dumps(self.scene))
+        future = types.SimpleNamespace(result=lambda: reply, add_done_callback=lambda cb: cb(future))
+        return future
+
+
+class FakeDriver:
+    def __init__(self):
+        self.running, self.thread, self.after, self.stopped = False, None, None, []
+
+    def start(self, after=None):
+        self.after = after
+        self.running = True
+
+    def stop(self, reason='stopped', wait=True):
+        self.stopped.append(reason)
+
+
+@unittest.skipIf(go is None, 'ROS 2 is not sourced')
+class Chain(unittest.TestCase):
+    OBJECTS = ((190, 10, 29, 29), (200, -60, 25, 25))          # x, y, height, width: on the floor, base_link
+
+    def make(self, click, ratings=('good', 'good'), drive_ok=True, labels=True):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        config = os.path.join(folder.name, 'config.json')
+        with open(config, 'w') as f:
+            json.dump({'imaging_pose': IMAGING, 'correction_mm': [0, 0, 0]}, f)
+        self.arm = FakeArm(object_width=29)
+        self.w = gw.GripWidget(self.arm, FakeJoints(), config)
+
+        scene_folder = os.path.join(folder.name, 'scene')
+        os.makedirs(scene_folder)
+        cv2.imwrite(os.path.join(scene_folder, 'rgb.png'), np.zeros((400, 640, 3), np.uint8))
+        grips, image = [], np.zeros((400, 640), np.uint16)
+        for i, ((x, y, height, width), rating) in enumerate(zip(self.OBJECTS, ratings)):
+            grip = grip_at(x, y, height, width, rating=rating)
+            grip['object_index'] = i
+            if rating == 'not grippable':
+                grip['problems'] = ['too slippery']
+            grips.append(grip)
+            u, v = pixel_of((x, y, geo.FLOOR_Z + height), IMAGING)
+            cv2.circle(image, (int(u), int(v)), 14, i + 1, -1)
+        if labels:
+            cv2.imwrite(os.path.join(scene_folder, 'labels.png'), image)
+        self.w.capture_client = FakeCapture({'folder': scene_folder, 'fx': float(K[0, 0]), 'grips': grips,
+                                             'nearest_depth': None})
+        follower = types.SimpleNamespace(pose=ot.OdomPose(0, 0, 0), K=K, twist=(0.0, 0.0, 0.0),
+                                         target=ot.Target(click, ot.OdomPose(0, 0, 0)))
+        self.driver = FakeDriver()
+        self.go = go.GripObject(self.w, self.driver, follower)
+        self.go.SETTLE = 0.05
+        self.texts = []
+        self.go.on_text = self.texts.append
+        self.go.start()
+        self.assertTrue(self.driver.running)
+        self.go.arrived('Arrived' if drive_ok else 'something is in the way', drive_ok)
+        end = time.monotonic() + 120
+        while time.monotonic() < end and not (self.texts and self.texts[-1].startswith('Grip Object')):
+            time.sleep(0.1)
+        time.sleep(0.2)
+        return self.texts[-1]
+
+    def selected_object(self):
+        return self.w.plans[self.w.select.value].grip['object_index']
+
+    def test_grips_the_clicked_object(self):
+        text = self.make((190, 10, geo.FLOOR_Z + 29))
+        self.assertIn('Holding', text, self.texts)
+        self.assertEqual(self.selected_object(), 0)
+        self.assertIsNotNone(self.w.held)
+
+    def test_grips_the_other_one_if_that_was_clicked(self):
+        text = self.make((200, -60, geo.FLOOR_Z + 25))
+        self.assertIn('Holding', text, self.texts)
+        self.assertEqual(self.selected_object(), 1)
+
+    def test_a_click_a_little_beside_the_object_still_counts(self):
+        text = self.make((190, 10 + 20, geo.FLOOR_Z + 29))          # 20 mm to the side
+        self.assertEqual(self.selected_object(), 0)
+        self.assertIn('Holding', text)
+
+    def test_bare_floor_grips_nothing_and_says_why(self):
+        text = self.make((240, 110, geo.FLOOR_Z))
+        self.assertIn('not gripped', text)
+        self.assertIn('Nothing found at the clicked spot', text)
+        self.assertIsNone(self.w.held)
+        self.assertFalse(any(t.get(10, 0) > geo.GRIPPER_OPEN + 1 for _, t in self.arm.log))      # fingers never closed
+        self.assertFalse(self.w.joints.paused)
+        self.assertFalse(self.w.busy.locked())
+
+    def test_an_object_that_cannot_be_gripped(self):
+        text = self.make((200, -60, geo.FLOOR_Z + 25), ratings=('good', 'not grippable'))
+        self.assertIn('cannot be gripped', text)
+        self.assertIn('too slippery', text)
+        self.assertIsNone(self.w.held)
+
+    def test_a_failed_drive_means_no_grip(self):
+        text = self.make((190, 10, geo.FLOOR_Z + 29), drive_ok=False)
+        self.assertIn('not gripped', text)
+        self.assertIn('in the way', text)
+        self.assertEqual(self.arm.log, [])                          # the arm did not move at all
+
+    def test_an_old_grip_suggestion_without_object_image(self):
+        text = self.make((190, 10, geo.FLOOR_Z + 29), labels=False)
+        self.assertIn('grip_suggestion_node.py', text)
+        self.assertIsNone(self.w.held)
+
+    def test_refuses_to_start_while_the_arm_is_busy(self):
+        self.make((190, 10, geo.FLOOR_Z + 29))
+        self.w.busy.acquire()
+        try:
+            with self.assertRaises(RuntimeError):
+                self.go.start()
+        finally:
+            self.w.busy.release()
+
+    def test_stop_stops_the_drive_and_the_arm(self):
+        self.make((190, 10, geo.FLOOR_Z + 29))
+        self.go.stop()
+        self.assertIn('STOP', self.driver.stopped)
+        self.assertTrue(self.w.mover.stop_event.is_set())
+
+
+if __name__ == '__main__':
+    unittest.main()

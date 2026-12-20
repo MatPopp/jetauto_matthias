@@ -38,6 +38,8 @@ class DriveWidget:
         self.ang_vel = ang_vel  # rad/s at full joystick deflection
         self.lin_dec = lin_dec
         self.ang_dec = ang_dec
+        self.paused = False       # an automatic drive publishes the speeds: publish nothing from here
+        self.interrupt = None     # called when the user touches a joystick while paused: ends the automatic drive
 
         self.build_panel()
 
@@ -69,6 +71,11 @@ class DriveWidget:
             rot_dict = json.loads(self.rotate_joystick.value)
 
             clamp = lambda v: max(-1.0, min(1.0, v))
+            if self.paused:
+                touched = max(abs(float(lin_dict["x"])), abs(float(lin_dict["y"])), abs(float(rot_dict["x"])))
+                if self.interrupt and touched > 10:
+                    self.interrupt()
+                return
             self.node.publish_velocity(
                 self.lin_vel * clamp(float(lin_dict["y"]) / 100.0),
                 -self.lin_vel * clamp(float(lin_dict["x"]) / 100.0),
@@ -78,6 +85,13 @@ class DriveWidget:
             # Never keep driving on a stale or broken command
             self.stop_robot()
             self.node.get_logger().warn(f'Drive loop error: {e}', throttle_duration_sec=5.0)
+
+    def pause(self):
+        """The joysticks publish nothing until resume(), and a touch calls `interrupt`."""
+        self.paused = True
+
+    def resume(self):
+        self.paused = False
 
     def stop_robot(self):
         try:

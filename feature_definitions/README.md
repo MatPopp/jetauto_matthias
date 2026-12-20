@@ -1,0 +1,18 @@
+# Feature definitions
+
+One file per feature, written **before** the code. A feature is cut into steps. Each step works on its own and
+can be checked by hand, so that the next one starts only after the previous one is accepted.
+
+Every definition has the same structure:
+
+1. **Goal and use case**: what the user wants to do, in their words.
+2. **Steps**: for each step *what* is built and *you check*, how the user can see for themselves that it works.
+   Each step has a checkbox: `[ ]` open, `[x]` accepted by the user.
+3. **Rules for all steps**: tests, safety, status messages.
+4. **Open questions and assumptions**.
+
+| Feature | State |
+|---|---|
+| [click_to_grip.md](click_to_grip.md): click on a thing in the video, the robot drives there and grips it | in progress, all 7 steps built (3 accepted; 1, 2, 4, 5, 6 and 7 not yet) |
+
+States: idea, planned, in progress (with the step), implemented.

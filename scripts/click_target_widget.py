@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# encoding: utf-8
+"""The RGB pane of the panel: a click shows where the clicked spot is, relative to the robot. Nothing moves.
+
+At the click it reads the servo positions and takes the newest depth image (click_target.py does the calculation).
+After the click the object is followed in the camera image (object_follower.py): the crosshair moves along; when the
+image loses the object, the crosshair shows where odometry says it is.
+The menu action "Look Here" lets the arm keep the camera on the object (arm_looker.py). "Move Here" and
+"Grip Object" are not available yet, see ../feature_definitions/click_to_grip.md.
+"""
+import os
+import sys
+import threading
+import time
+
+import numpy as np
+import panel as pn
+from rclpy.qos import QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
+from sensor_msgs.msg import CameraInfo, Image
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from panels.camera_crosshair import CameraCrosshair
+
+import click_target
+from object_follower import ObjectFollower
+from object_tracker import SEEN
+from grip_widget import ArmMover, MotionError
+
+ACTIONS = ("Look Here", "Move Here", "Grip Object")
+NOT_YET = {}
+LOST_COLOR = '#40a0ff'
+COLORS = {click_target.DEPTH: '#30ff30', click_target.FLOOR: '#ffa000', click_target.NONE: '#ff3030'}
+
+
+class ClickTargetWidget:
+    MAX_DEPTH_AGE = 1.0       # s, an older depth image is not used (the camera may have stopped)
+    MOVING = 3.0              # servo steps the arm may move while the spot is calculated
+
+    def __init__(self, arm_node, stream_src, depth_topic='/depth_cam/depth0/image_raw',
+                 info_topic='/depth_cam/rgb0/camera_info'):
+        self.node = arm_node
+        self.mover = ArmMover(arm_node)
+        self.K = None
+        self.depth_msg, self.depth_time = None, 0.0
+        self.clicks = 0                     # only the newest click shows its result
+        self.grip_object = None             # GripObject, set by whoever has the arm and the drive (None: "Grip Object" is not available)
+        self.driver = None                  # ApproachDriver, set by whoever has the drive (None: "Move Here" is not available)
+        self.looker = None                  # ArmLooker, set by whoever has the arm (None: "Look Here" is not available)
+
+        newest = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.BEST_EFFORT)
+        arm_node.create_subscription(CameraInfo, info_topic, self.on_info, newest)
+        arm_node.create_subscription(Image, depth_topic, self.on_depth, newest)
+
+        self.follower = ObjectFollower(arm_node, depth_source=self.depth_or_none)
+        self.follower.listener = self.on_follow
+
+        self.camera = CameraCrosshair(src=stream_src, actions=list(ACTIONS), width=640)
+        self.text = pn.pane.Str('Click on something to see where it is.', width=640,
+                                styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
+        self.status = pn.pane.Str('', width=640, styles={'font-family': 'monospace'})
+        self.camera.param.watch(self.on_click, 'clicked')
+        self.camera.param.watch(self.on_choice, 'chosen')
+        self.stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)
+        self.stop_button.on_click(lambda event: self.stop_all())
+        self.col = pn.Column(self.camera, self.status, self.stop_button, self.text)
+
+    def panel(self):
+        return self.col
+
+    def on_info(self, msg):
+        self.K = np.array(msg.k).reshape(3, 3)
+
+    def on_depth(self, msg):
+        self.depth_msg, self.depth_time = msg, time.monotonic()
+
+    # ------------------------------------------------------------------ events
+
+    def on_click(self, event):
+        x, y = self.camera.clicked_position
+        self.clicks += 1
+        threading.Thread(target=self.show, args=(self.clicks, x, y, True), daemon=True).start()
+
+    def on_choice(self, event):
+        action, (x, y) = self.camera.chosen_action
+        self.clicks += 1
+        if (action == 'Look Here' and self.looker is not None) or (action == 'Move Here' and self.driver is not None) or \
+                (action == 'Grip Object' and self.grip_object is not None):
+            threading.Thread(target=self.look_here, args=(self.clicks, x, y, action), daemon=True).start()
+            return
+        note = f'"{action}" is not available yet ({NOT_YET.get(action, "later")}).\n\n'
+        threading.Thread(target=self.show, args=(self.clicks, x, y, False, note), daemon=True).start()
+
+    def show(self, number, x, y, mark, note=''):
+        """Calculates the spot and shows it, if no newer click has come meanwhile."""
+        try:
+            spot, moving = self.measure(x, y)
+            text = note + click_target.describe(spot, moving)
+        except Exception as e:
+            spot, moving, text = None, False, f'{note}Cannot tell: {e}'
+        if number != self.clicks:
+            return
+        self.text.object = text
+        self.node.get_logger().info('Click: ' + text.replace('\n', ' | '))
+        if mark and spot is not None:
+            self.camera.set_crosshair(x, y, COLORS[spot.source], click_target.label(spot))
+            self.follow(x, y, spot)
+
+    def look_here(self, number, x, y, action='Look Here'):
+        """Menu action: follow the object at x, y, then let the arm keep the camera on it ("Look Here") or also
+        drive there ("Move Here")."""
+        self.show(number, x, y, True)
+        if number != self.clicks:
+            return
+        if not self.follower.following or self.follower.target is None:
+            self.status.object = f'{action}: the position of that spot is not known, nothing moves'
+            return
+        try:
+            {'Move Here': self.driver, 'Grip Object': self.grip_object}.get(action, self.looker).start()
+        except Exception as e:
+            self.status.object = f'{action}: {e}'
+
+    def stop_all(self):
+        """STOP: the robot and the arm."""
+        for part in (self.grip_object, self.driver, self.looker):
+            if part is not None:
+                part.stop('STOP') if part is not self.grip_object else part.stop()
+        self.status.object = 'STOP'
+
+    def looking(self):
+        return self.looker is not None and self.looker.running
+
+    # ---------------------------------------------------------- following
+
+    def follow(self, x, y, spot):
+        try:
+            self.follower.start(x, y, spot.point, spot.source)
+            self.status.object = 'following: seen'
+        except Exception as e:
+            self.follower.stop()
+            self.status.object = f'not following: {e}'
+
+    def on_follow(self, update):
+        """Called for every camera image while an object is followed."""
+        self.status.object = 'following: ' + update.text + (f' | arm {self.looker.text}' if self.looking() and self.looker.text else '') + (f' | {self.driver.text}' if self.driver is not None and self.driver.running and self.driver.text else '')
+        if update.pixel is None:
+            self.camera.clear_crosshair()
+            return
+        color = COLORS.get(update.source, COLORS[click_target.FLOOR]) if update.state == SEEN else LOST_COLOR
+        self.camera.set_crosshair(update.pixel[0], update.pixel[1], color, '' if update.state == SEEN else 'lost')
+
+    def depth_or_none(self):
+        try:
+            return self.newest_depth()
+        except Exception:
+            return None
+
+    # --------------------------------------------------------------- the spot
+
+    def measure(self, x, y):
+        """(Spot, arm was moving) for the image pixel x, y."""
+        if self.K is None:
+            raise RuntimeError('no camera_info from the camera')
+        before = self.mover.read()
+        depth = self.newest_depth()
+        after = self.mover.read()
+        moving = bool(np.abs(after - before).max() > self.MOVING)
+        spot = click_target.locate(x, y, depth, self.K, after,
+                                   image_size=(self.camera.image_width, self.camera.image_height))
+        if depth is None and spot.source == click_target.FLOOR:
+            self.node.get_logger().warn('Click: no current depth image, the spot is only a guess',
+                                        throttle_duration_sec=5.0)
+        return spot, moving
+
+    def newest_depth(self):
+        msg = self.depth_msg
+        if msg is None or time.monotonic() - self.depth_time > self.MAX_DEPTH_AGE:
+            return None
+        if msg.encoding not in ('16UC1', 'mono16'):
+            raise RuntimeError(f'unexpected depth encoding {msg.encoding}')
+        return np.frombuffer(msg.data, np.uint16).reshape(msg.height, msg.width)

@@ -17,10 +17,14 @@ import panel as pn
 from joints_widget import HiwonderArmNode, JointsWidget
 from drive_widget import DriveNode, DriveWidget
 from grip_widget import GripWidget
+from arm_looker import ArmLooker
+from approach_driver import ApproachDriver
+from grip_object import GripObject
+from click_target_widget import ClickTargetWidget
 # from lidar_widget import ScanNode, LidarWidget
 # panels/ is next to this folder
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from panels.html_camera_stream import HtmlCameraPanel, robot_host
+from panels.html_camera_stream import HtmlCameraPanel, robot_host, stream_url
 from camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS, GRIP_TOPIC
 from depth_colorizer import DepthColorizer
 
@@ -67,9 +71,10 @@ class RobotApp:
         # self.executor.add_node(self.scan_node)
         # self.lidar_widget = LidarWidget(self.scan_node).panel()
         # self.astra_image_panel = VideoWidget(self.drive_node, RGB_TOPIC).panel()
-        self.astra_image_panel = HtmlCameraPanel(robot_host(), "8080", RGB_TOPIC).panel()
+        # the RGB pane: a click shows where the spot is (see feature_definitions/click_to_grip.md)
+        self.click_target_widget = ClickTargetWidget(self.arm_node, stream_url(robot_host(), "8080", RGB_TOPIC))
         self.drive_widget = DriveWidget(self.drive_node)
-        self.drive_column = pn.Column(self.astra_image_panel, self.drive_widget.panel())
+        self.drive_column = pn.Column(self.click_target_widget.panel(), self.drive_widget.panel())
 
         # self.usb_image_panel = VideoWidget(self.drive_node, DEPTH_TOPIC).panel()
         self.usb_image_panel = HtmlCameraPanel(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS).panel()
@@ -78,6 +83,23 @@ class RobotApp:
 
         self.grip_image_panel = HtmlCameraPanel(robot_host(), "8080", GRIP_TOPIC, DEPTH_OPTIONS).panel()
         self.grip_widget = GripWidget(self.arm_node, self.joints_widget)
+        # "Look Here": the arm keeps the camera on the clicked object, ends with STOP, grip actions or arm input
+        looker = ArmLooker(self.arm_node, self.joints_widget, self.click_target_widget.follower,
+                           self.grip_widget.config['imaging_pose'], self.grip_widget)
+        looker.on_end = lambda reason: setattr(self.click_target_widget.status, 'object', f'arm stopped looking: {reason}')
+        self.click_target_widget.looker = looker
+        # "Move Here": the robot drives to the object (STOP, joysticks, lidar and a watchdog end it)
+        driver = ApproachDriver(self.arm_node, self.drive_node, self.drive_widget, self.click_target_widget.follower, looker)
+        driver.on_text = lambda text: None
+        driver.on_end = lambda reason, ok: setattr(self.click_target_widget.status, 'object',
+                                                   ('Move Here: ' if ok else 'Move Here stopped: ') + reason)
+        self.click_target_widget.driver = driver
+        # "Grip Object": drive there, find the grips, grip the clicked object
+        grip_object = GripObject(self.grip_widget, driver, self.click_target_widget.follower)
+        grip_object.on_text = lambda text: setattr(self.click_target_widget.status, 'object', text)
+        self.click_target_widget.grip_object = grip_object
+        self.grip_widget.stop_hooks.append(driver.stop)
+        self.grip_widget.stop_hooks.append(looker.stop)
         self.grip_column = pn.Column(self.grip_image_panel, self.grip_widget.panel())
 
         self.operator_row = pn.Row(self.gripper_column,

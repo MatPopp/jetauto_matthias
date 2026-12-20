@@ -25,9 +25,14 @@ def robot_host():
         probe.close()
 
 
+def stream_url(ip_address, port, topic, options=""):
+    """URL of the stream of an image topic on the web video server."""
+    return "http://" + ip_address + ":" + port + "/stream?topic=" + topic + options
+
+
 class HtmlCameraPanel:
     def __init__(self,ip_address,port,topic,options=""):
-        self.src = "http://"+ip_address+":"+port+"/stream?topic="+topic+options
+        self.src = stream_url(ip_address, port, topic, options)
         self.build_panel()
 
     def build_panel(self):

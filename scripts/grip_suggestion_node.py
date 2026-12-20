@@ -141,6 +141,10 @@ class GripSuggestionNode(Node):
             os.makedirs(folder, exist_ok=True)
             cv2.imwrite(os.path.join(folder, 'rgb.png'), rgb)
             cv2.imwrite(os.path.join(folder, 'depth.png'), depth)
+            labels = np.zeros(depth.shape, np.uint16)            # which object a pixel belongs to: index + 1
+            for i, o in enumerate(result.objects):
+                labels[o.mask] = i + 1
+            cv2.imwrite(os.path.join(folder, 'labels.png'), labels)
             with open(os.path.join(folder, 'camera_info.json'), 'w') as f:
                 json.dump({'k': self.K.flatten().tolist()}, f)
 

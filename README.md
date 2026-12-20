@@ -116,8 +116,10 @@ highest one.
 ### Folders
 
 - `scripts/`: everything for this robot (ROS nodes, widgets, gripping), started from there
+- `feature_definitions/`: what is planned, in steps that can be checked by hand ([index](feature_definitions/README.md))
 - `panels/`: reusable Panel components without robot logic: `joystick_panel.py` (joystick), `html_camera_stream.py`
-  (stream of a web video server). Each runs alone as a demo: `../.venv/bin/python ../panels/joystick_panel.py`
+  (stream of a web video server), `camera_crosshair.py` (video pane with a crosshair, set by click or from Python). In `scripts/`, `click_target.py` and `click_target_widget.py` turn a click in the RGB pane into a position in robot coordinates; `object_tracker.py` and `object_follower.py` then follow that object in the image and in the odom frame; `arm_looker.py` lets the arm keep the camera on it ("Look Here"); `approach.py` and `approach_driver.py` drive the robot to it ("Move Here"); `grip_object.py` then finds the grips and grips it ("Grip Object").
+  Each runs alone as a demo: `../.venv/bin/python ../panels/joystick_panel.py`
 
 ### Single widgets
 

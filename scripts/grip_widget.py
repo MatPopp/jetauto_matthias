@@ -171,6 +171,7 @@ class GripWidget:
         self.held_opening = 0.0        # mm, measured when gripping
         self.empty_reason = 'nothing has been gripped since the panel was started'
         self.driven = False            # robot has driven since the image
+        self.stop_hooks = []           # called before the arm is used or stopped here (e.g. to end "Look Here")
 
         self.capture_client = arm_node.create_client(Trigger, '/grip_suggestion/capture',
                                                      callback_group=arm_node.cb_group)
@@ -202,6 +203,7 @@ class GripWidget:
             description='Direction in which the fingers close, seen from above: 0 = forward / back, '
                         '90 = left / right, counted towards the left. The angle at gripping is shown after "Grip".')
         self.rgb = None
+        self.scene = None             # the newest answer of the grip suggestion (folder, grips)
 
         n = self.NUDGE
         nudges = [button(name, lambda d=d: self.nudge(d), width=75) for name, d in (
@@ -232,9 +234,13 @@ class GripWidget:
 
     def stop(self):
         self.mover.stop_event.set()
+        for hook in self.stop_hooks:
+            hook()
 
     def run(self, name, action):
         """Runs a button's action in a thread of its own. Only one at a time."""
+        for hook in self.stop_hooks:
+            hook()
         if not self.busy.acquire(blocking=False):
             return
 
@@ -306,6 +312,7 @@ class GripWidget:
             raise MotionError('The robot moved while the image was taken')
 
         scene = json.loads(reply.message)
+        self.scene = scene
         self.rgb = cv2.imread(os.path.join(scene['folder'], 'rgb.png'))
         self.fx = scene['fx']
         self.image_pulses = (before + after) / 2

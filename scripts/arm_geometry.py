@@ -182,6 +182,61 @@ _FINGERS = np.concatenate([_corners((9, 83), (-48, 48), (-5, 8)),        # elbow
 _HOUSING = _corners((-21, 0), (-38, 39), (-12, 11))
 
 
+def look_at(point, K, reference, start=None, weights=(0.0003, 0.01, 0.01, 0.002), pixel=None):
+    """Servo positions 1 - 4 that turn the camera so that `point` (base_link, mm) is seen at the image centre.
+
+    Aiming leaves freedom (3 tilting servos, 2 conditions). The wanted pose is the one that differs least from
+    `reference` (servos 1 - 4, the imaging position), weighted per servo: the pan (servo 1) and the camera tilt
+    (servo 4) are changed first, the height of the camera (servos 2, 3) as little as possible. So the pose is the
+    imaging position when the point lies where the imaging position looks at, and it changes smoothly with the point.
+
+    K: camera matrix. start: servos 1 - 4 to start the search from (default: reference). pixel: another wanted pixel.
+    Returns (servos 1 - 4, error in pixels). The servos are kept inside their limits; the error is large if the
+    point cannot be brought to the wanted pixel (e.g. behind the robot).
+    """
+    point = np.asarray(point, float)
+    reference = np.asarray(reference, float)[:4]
+    start = reference if start is None else np.asarray(start, float)[:4]
+    q, error = _look_at(point, K, reference, start, weights, pixel)
+    if error > 1.0 and not np.array_equal(start, reference):        # a bad start can get stuck at a servo limit
+        again = _look_at(point, K, reference, reference, weights, pixel)
+        if again[1] < error:
+            q, error = again
+    return q, error
+
+
+def _look_at(point, K, reference, start, weights, pixel):
+    q = np.array(start, float)
+    wanted = np.array(pixel if pixel is not None else (K[0, 2], K[1, 2]), float)
+    w = np.asarray(weights, float)
+    # Pan towards the point first, the camera is not on the axis of servo 1 but near it
+    q[0] = 500 + math.degrees(math.atan2(point[1], point[0] - _JOINTS[0][0][0])) / DEG_PER_PULSE
+
+    def residual(q):
+        pose = camera_pose(np.concatenate([q, [500.0]]))
+        c = pose[:3, :3].T @ (point - pose[:3, 3])
+        length = np.linalg.norm(c)
+        aim = np.array([(wanted[0] - K[0, 2]) / K[0, 0], (wanted[1] - K[1, 2]) / K[1, 1], 1.0])
+        aim /= np.linalg.norm(aim)
+        # direction error as a vector difference: also defined behind the camera
+        return np.concatenate([1000 * (c / max(length, 1e-9) - aim)[:2], w * (q - reference)])
+
+    e = residual(q)
+    for _ in range(80):
+        jacobian = np.stack([(residual(q + d) - e) for d in np.eye(4)], 1)
+        step = np.linalg.solve(jacobian.T @ jacobian + 1e-8 * np.eye(4), -jacobian.T @ e)
+        q = np.clip(q + step * min(1.0, 40 / max(1e-9, np.abs(step).max())), SERVO_MIN, SERVO_MAX)
+        e = residual(q)
+        if np.abs(step).max() < 0.002:
+            break
+    pose = camera_pose(np.concatenate([q, [500.0]]))
+    c = pose[:3, :3].T @ (point - pose[:3, 3])
+    if c[2] < 1.0:
+        return q, float('inf')
+    shown = np.array([K[0, 0] * c[0] / c[2] + K[0, 2], K[1, 1] * c[1] / c[2] + K[1, 2]])
+    return q, float(np.linalg.norm(shown - wanted))
+
+
 def collision(pulses, tip_reach=None, floor_z=FLOOR_Z, floor_margin=3.0, chassis_margin=5.0):
     """Reason why this pose touches the floor or the robot itself, or None.
 

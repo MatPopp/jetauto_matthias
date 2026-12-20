@@ -121,6 +121,7 @@ class JointsWidget:
         # Set while the code (not the user) moves sliders, separately for each thread
         self.sync = threading.local()
         self.paused = False  # an automatic arm motion is running: command nothing from here
+        self.interrupt = None  # called when the user touches a joystick or slider while paused: ends that motion
 
         self.servo_id_list = list(range(1, 6))
         self.servo_goal_dict = {sid: 500 for sid in self.servo_id_list}
@@ -237,6 +238,9 @@ class JointsWidget:
             dt = now - self.last_t
             self.last_t = now
             if self.paused:
+                if self.interrupt and max(abs(float(lin_dict["x"])), abs(float(lin_dict["y"])),
+                                          abs(float(ang_dict["x"])), abs(float(ang_dict["y"]))) > 10:
+                    self.interrupt()
                 return
 
             v_up = self.lin_vel * float(lin_dict["y"]) / 100.0
@@ -401,6 +405,8 @@ class JointsWidget:
             self.pos_indicator_dict[sid].value = str(pos)
 
             # The servo slider is only following IK or the initial read: nothing to send
+            if self.paused and self.interrupt and not getattr(self.sync, 'active', False):
+                self.interrupt()
             if self.paused or getattr(self.sync, 'active', False):
                 return
 
