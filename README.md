@@ -6,7 +6,7 @@ scripts and programs for use with a hiwonder ROS Orin Pro (previously jetauto-pr
 The scripts in `scripts/` (panel server, joints / drive / lidar widget, camera snippet) check at start,
 whether the ROS 2 services they need are running (`scripts/robot_services.py`). Missing ones are started,
 with their output in `/tmp/jetauto_bringup.log` and `/tmp/jetauto_kinematics.log`, and stopped again when the script ends.
-Services that were already running are never touched. So steps 2 and 3 are only needed to run the stack by hand.
+Services that were started by hand are never touched; the stack of `start_app_node.service` (boot) is stopped first. So steps 2 and 3 are only needed to run the stack by hand.
 
 Run each step in its own terminal (zsh, so that `~/.zshrc` sources ROS 2 Humble and `~/ros2_ws`).
 Start them in this order, every step needs the previous one.
@@ -14,7 +14,8 @@ Start them in this order, every step needs the previous one.
 ## 1. Stop the automatic start
 
 The robot starts its own app stack at boot (`start_app_node.service`, which runs `ros2 launch bringup bringup.launch.py`).
-Stop it, if you want to start the stack yourself:
+The scripts in `scripts/` stop it themselves (`sudo -n systemctl stop start_app_node.service`, works because `ubuntu` has
+passwordless sudo) and start their own stack. Only if you start the stack by hand, stop it first:
 
 ```
 sudo systemctl stop start_app_node.service

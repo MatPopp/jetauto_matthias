@@ -6,7 +6,10 @@
     ensure_robot_services(kinematics=True)   # bringup is always needed
 
 What is started here is stopped again when the script ends. What was already running
-(started by hand or by start_app_node.service) is never touched.
+(started by hand) is never touched. The exception is the stack that the robot starts at boot
+(start_app_node.service): it is stopped first (`sudo -n systemctl stop`, which needs passwordless sudo,
+the scripts themselves run as a normal user), and then our own stack is started. If that is not
+possible, the boot stack is used as it is.
 """
 import atexit
 import os
@@ -69,11 +72,39 @@ def _services_available(names, timeout):
 def _already_launching(spec):
     """True if somebody else is bringing the service up right now (it is just not finished)."""
     if spec['systemd']:
-        state = subprocess.run(['systemctl', 'is-active', spec['systemd']],
-                               capture_output=True, text=True).stdout.strip()
-        if state in ('active', 'activating'):
+        if _systemd_state(spec['systemd']) in ('active', 'activating'):
             return True
     return subprocess.run(['pgrep', '-f', spec['process']], capture_output=True).returncode == 0
+
+
+def _systemd_state(unit):
+    return subprocess.run(['systemctl', 'is-active', unit], capture_output=True, text=True).stdout.strip()
+
+
+def _stop_autostart(spec):
+    """Stops the stack that the robot starts at boot, so that this script runs its own.
+
+    Returns True if it is stopped (or was not running). False: it still runs, use it as it is.
+    """
+    unit = spec['systemd']
+    if not unit or _systemd_state(unit) not in ('active', 'activating'):
+        return True
+    _log(f'{unit} is running (started at boot), stopping it: sudo -n systemctl stop {unit}')
+    try:
+        result = subprocess.run(['sudo', '-n', 'systemctl', 'stop', unit], capture_output=True, text=True,
+                                timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _log(f'{unit} could not be stopped ({e}), using it as it is')
+        return False
+    if result.returncode != 0:
+        _log(f'{unit} could not be stopped ({result.stderr.strip()}), using it as it is. '
+             f'Stop it by hand with "sudo systemctl stop {unit}" or allow passwordless sudo.')
+        return False
+    # the old services must be gone from the ROS graph, otherwise they would count as "already running"
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline and _services_available(spec['services'], timeout=1.0):
+        time.sleep(0.5)
+    return True
 
 
 def _tail(path, lines=15):
@@ -120,6 +151,7 @@ def _start(name, spec):
 
 def _ensure(name):
     spec = SPECS[name]
+    _stop_autostart(spec)
     if _services_available(spec['services'], timeout=3.0):  # a few seconds for ROS discovery
         _log(f'{name}: already running')
         return
