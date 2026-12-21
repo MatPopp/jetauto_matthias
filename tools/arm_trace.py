@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'tests'))
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.grip.plan import plan_grip, safe_way
 from jetauto_panel.arm.profile import Limits, profile
-from jetauto_panel.grip.grip_widget import ARM, ArmMover
+from jetauto_panel.arm.mover import ARM, ArmMover
 from jetauto_panel.arm.joints_widget import HiwonderArmNode
 from test_grip_execution import IMAGING, grip_at
 

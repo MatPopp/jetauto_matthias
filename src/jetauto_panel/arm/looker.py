@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.grip.grip_widget import ArmMover, MotionError
+from jetauto_panel.arm.mover import ArmMover, MotionError
 
 
 class Tracking:

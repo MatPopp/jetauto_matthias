@@ -21,7 +21,7 @@ from jetauto_panel.panels.camera_crosshair import CameraCrosshair
 from jetauto_panel.tracking import click_target
 from jetauto_panel.tracking.object_follower import ObjectFollower
 from jetauto_panel.tracking.object_tracker import SEEN
-from jetauto_panel.grip.grip_widget import ArmMover, MotionError
+from jetauto_panel.arm.mover import ArmMover
 
 ACTIONS = ("Look Here", "Move Here", "Grip Object")
 NOT_YET = {}

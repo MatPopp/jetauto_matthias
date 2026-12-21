@@ -143,7 +143,7 @@ highest one.
     video server), `camera_crosshair.py` (video pane with a crosshair, set by click or from Python).
     Each runs alone as a demo: `.venv/bin/python -m jetauto_panel.panels.joystick`
   - `robot/`: start of the ROS 2 services, camera topics, colored depth image, lidar widget
-  - `arm/`: geometry and smooth motion of the arm, joints widget, `looker.py` keeps the camera on an object ("Look Here")
+  - `arm/`: geometry and smooth motion of the arm (`mover.py`), joints widget, `looker.py` keeps the camera on an object ("Look Here")
   - `drive/`: chassis joysticks, `approach.py` and `approach_driver.py` drive the robot to an object ("Move Here")
   - `tracking/`: `click_target*.py` turn a click in the RGB pane into a position in robot coordinates,
     `object_tracker.py` and `object_follower.py` follow that object in the image and in the odom frame

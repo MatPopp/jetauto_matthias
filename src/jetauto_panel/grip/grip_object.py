@@ -22,7 +22,7 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import object_tracker as tracking
-from jetauto_panel.grip.grip_widget import Refused
+from jetauto_panel.arm.mover import Refused
 
 MAX_DISTANCE = 30.0          # mm between the clicked spot and the object
 
