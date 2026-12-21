@@ -83,13 +83,13 @@ class FakeDriver:
 class Chain(unittest.TestCase):
     OBJECTS = ((190, 10, 29, 29), (200, -60, 25, 25))          # x, y, height, width: on the floor, base_link
 
-    def make(self, click, ratings=('good', 'good'), drive_ok=True, labels=True):
+    def make(self, click, ratings=('good', 'good'), drive_ok=True, labels=True, arm=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         config = os.path.join(folder.name, 'config.json')
         with open(config, 'w') as f:
             json.dump({'imaging_pose': IMAGING, 'correction_mm': [0, 0, 0]}, f)
-        self.arm = FakeArm(object_width=29)
+        self.arm = FakeArm(object_width=29, **({} if arm is None else {'start': arm}))
         self.w = gw.GripWidget(self.arm, FakeJoints(), config)
 
         scene_folder = os.path.join(folder.name, 'scene')
@@ -132,6 +132,16 @@ class Chain(unittest.TestCase):
         self.assertIn('Holding', text, self.texts)
         self.assertEqual(self.selected_object(), 0)
         self.assertIsNotNone(self.w.held)
+
+    def test_takes_the_image_from_where_the_arm_is_if_that_is_near_enough(self):
+        near = [IMAGING[0] + 20, IMAGING[1], IMAGING[2], IMAGING[3] + 10, IMAGING[4]]
+        self.assertIn('Looking for grips', ' '.join(self.texts) if self.make((190, 10, geo.FLOOR_Z + 29), arm=near) else '')
+        np.testing.assert_allclose(self.w.image_pulses, near, atol=1)          # and calculates with that place
+
+    def test_goes_to_the_imaging_position_first_if_the_arm_is_far_from_it(self):
+        far = [IMAGING[0] + 90, *IMAGING[1:]]
+        self.make((190, 10, geo.FLOOR_Z + 29), arm=far)
+        self.assertLess(abs(self.w.image_pulses[0] - IMAGING[0]), 8)
 
     def test_grips_the_other_one_if_that_was_clicked(self):
         text = self.make((200, -60, geo.FLOOR_Z + 25))

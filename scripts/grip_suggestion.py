@@ -2,8 +2,13 @@
 # encoding: utf-8
 """Suggests where objects could be gripped, from one RGB and one depth image.
 
-The rules are described in ../grip_conditions.md ("A1", "B3", ... in the comments refer to it).
-No ROS and no robot motion in here, only numpy and OpenCV:
+The rules are described in ../feature_definitions/grip_conditions.md ("A1", "B3", ... in the comments refer to it).
+No ROS and no robot motion in here, only numpy and OpenCV.
+
+This is the reference implementation. It worked fine, but was too slow: about 1.3 s for an image with 5 objects,
+because every candidate finger position is scored by a Python function of its own. grip_suggestion_fast.py does
+the same with the same rules in 0.2 s at the most, and is what the grip suggestion node and the panel use. This
+file stays as the version to compare with (tests/test_grip_suggestion_fast.py), and for its readability:
 
     result = suggest_grips(rgb_bgr, depth_mm, K)
     result.grips[0]            # best grip

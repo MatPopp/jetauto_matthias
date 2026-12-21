@@ -2,7 +2,7 @@
 # encoding: utf-8
 """Live view of the grip suggestions: draws the best grip of every object into the camera image.
 
-Only looks at the camera images, it does not move anything. The rules are in ../grip_conditions.md,
+Only looks at the camera images, it does not move anything. The rules are in ../feature_definitions/grip_conditions.md,
 the calculation is in grip_suggestion.py. The picture is published as JPEG, like in depth_colorizer.py:
 
     http://<robot>:8080/stream?topic=/grip_suggestion/image&type=ros_compressed
@@ -12,8 +12,9 @@ the calculation is in grip_suggestion.py. The picture is published as JPEG, like
 The service /grip_suggestion/capture (std_srvs/Trigger) takes one new image and returns all its grips as JSON,
 together with the folder where the image was saved. grip_widget.py uses it to grip.
 
-The panel server starts this script as a process of its own, because the calculation takes more than a
-second per image and would slow down the joysticks and the drive loop.
+The panel server starts this script as a process of its own, because the calculation would slow down the
+joysticks and the drive loop. It takes 0.2 s per image, in worker processes of its own (grip_suggestion_fast.py).
+`--ros-args -p fast:=false` uses the reference (grip_suggestion.py), which needs 1.3 s.
 """
 import json
 import math
@@ -33,7 +34,7 @@ from rclpy.qos import QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_srvs.srv import Trigger
 
-from grip_suggestion import draw_grips, suggest_grips
+from grip_suggestion import draw_grips
 
 
 class GripSuggestionNode(Node):
@@ -47,6 +48,8 @@ class GripSuggestionNode(Node):
         self.declare_parameter('max_time_difference', 0.05)  # s, between the RGB and the depth image
         self.declare_parameter('jpeg_quality', 85)
         self.declare_parameter('capture_folder', '/tmp/jetauto_grip_scene')   # overwritten by every capture
+        # grip_suggestion_fast.py (0.2 s per image, with worker processes) or grip_suggestion.py (1.3 s, the reference)
+        self.declare_parameter('fast', True)
 
         def topic(name):
             return self.get_parameter(name).value
@@ -64,7 +67,14 @@ class GripSuggestionNode(Node):
         # One image on request, for gripping
         self.capture_after = None                # only images that arrive later than this
         self.captured = None
-        self.calculating = threading.Lock()      # the live view waits during a capture
+        self.capturing = False                   # the live view idles during a capture: it would only slow it down
+        if self.get_parameter('fast').value:
+            import grip_suggestion_fast
+            grip_suggestion_fast.backend().warm_up()       # starts the worker processes
+            self.suggest_grips = grip_suggestion_fast.suggest_grips
+        else:
+            import grip_suggestion
+            self.suggest_grips = grip_suggestion.suggest_grips
         self.create_service(Trigger, '/grip_suggestion/capture', self.capture_callback,
                             callback_group=MutuallyExclusiveCallbackGroup())
 
@@ -101,7 +111,7 @@ class GripSuggestionNode(Node):
                 if not self.new_pair.wait_for(lambda: self.pair or self.stopped, timeout=1.0) or self.stopped:
                     continue
                 (rgb_msg, depth_msg), self.pair = self.pair, None
-            if self.K is None:
+            if self.K is None or self.capturing:
                 continue
             started = time.monotonic()
             try:
@@ -123,19 +133,23 @@ class GripSuggestionNode(Node):
 
     def capture_callback(self, request, response):
         """Takes a new image and returns its grips. The arm has to stand still before and during the call."""
+        started = time.monotonic()
         try:
             with self.new_pair:
                 self.captured = None
-                # Images that were taken before the call may still be on their way
-                self.capture_after = time.monotonic() + 0.5
+                # The arm stands still before the call, so an image that was taken a moment before is as good.
+                # Only the very newest one is wanted, not one from the queue
+                self.capturing = True
+                self.capture_after = time.monotonic() + 0.05
                 if not self.new_pair.wait_for(lambda: self.captured or self.stopped, timeout=5.0) or self.stopped:
                     raise RuntimeError('no camera image')
                 pair = self.captured
             if self.K is None:
                 raise RuntimeError('no camera_info')
+            got_image = time.monotonic()
             rgb, depth = self.to_arrays(*pair)
-            with self.calculating:
-                result = suggest_grips(rgb, depth, self.K)
+            result = self.suggest_grips(rgb, depth, self.K)
+            calculated = time.monotonic()
 
             folder = self.get_parameter('capture_folder').value
             os.makedirs(folder, exist_ok=True)
@@ -160,17 +174,19 @@ class GripSuggestionNode(Node):
                 'folder': folder, 'fx': float(self.K[0, 0]), 'grips': grips,
                 'nearest_depth': min(depths) if depths else None}, default=float)
             response.success = True
+            self.get_logger().info(f'capture: image after {got_image - started:.2f} s, grips in '
+                                   f'{calculated - got_image:.2f} s, files and answer {time.monotonic() - calculated:.2f} s')
         except Exception as e:
             response.success = False
             response.message = str(e)
         finally:
             self.capture_after = None
+            self.capturing = False
         return response
 
     def process(self, rgb_msg, depth_msg):
         rgb, depth = self.to_arrays(rgb_msg, depth_msg)
-        with self.calculating:
-            result = suggest_grips(rgb, depth, self.K)
+        result = self.suggest_grips(rgb, depth, self.K)
         picture = draw_grips(rgb, result)
         ok, jpeg = cv2.imencode('.jpg', picture,
                                 [cv2.IMWRITE_JPEG_QUALITY, int(self.get_parameter('jpeg_quality').value)])

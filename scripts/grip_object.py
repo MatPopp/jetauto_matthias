@@ -6,7 +6,8 @@
     grip_object.start()           # after the follower follows the clicked object (see click_target_widget.py)
 
 1. ApproachDriver drives there (as "Move Here"; STOP, joysticks, lidar etc. end it, then nothing else happens)
-2. the arm goes to the imaging position, and the robot is checked to stand still
+2. the robot and the arm are checked to stand still. The arm already looks at the object; only if it is too far from
+   the imaging position it goes there first
 3. "Find grips" (grip_widget.find_grips: image, grip suggestion)
 4. the object nearest to the clicked spot is chosen, at most MAX_DISTANCE away; if there is none, or it cannot be
    gripped: the reason is shown and nothing is gripped
@@ -47,12 +48,13 @@ def nearest_object(labels, pixel, mm_per_pixel, max_mm=MAX_DISTANCE):
 
 
 class GripObject:
-    SETTLE = 0.6             # s the robot has to stand still before the image
+    SETTLE = 0.15            # s the robot has to stand still before the image (the odometry twist is checked as well)
 
     def __init__(self, grip_widget, driver, follower):
         self.grip, self.driver, self.follower = grip_widget, driver, follower
         self.on_text = lambda text: None       # what is happening / how it ended
         self.phase = ''
+        self.arrived_at = None
 
     def start(self):
         """Raises RuntimeError with the reason if it cannot start."""
@@ -75,7 +77,8 @@ class GripObject:
             self.on_text(f'Grip Object: not gripped, the drive ended: {reason}')
             return
         self.phase = 'gripping'
-        self.on_text('Arrived. Moving the arm to the imaging position ...')
+        self.arrived_at = time.monotonic()
+        self.on_text('Arrived. Waiting until everything stands still ...')
         threading.Thread(target=self.after_drive, daemon=True).start()
 
     def after_drive(self):
@@ -101,9 +104,10 @@ class GripObject:
     def find_and_grip(self):
         grip = self.grip
         grip.plans = []
-        grip.go_imaging()
         self.wait_until_still()
-        self.on_text('At the imaging position. Looking for grips ...')
+        if not grip.arm_waits_near_imaging():
+            grip.go_imaging()
+        self.on_text('Looking for grips ...')
         grip.find_grips()
         if not grip.plans:
             raise Refused('No object was found in the image')
@@ -114,12 +118,14 @@ class GripObject:
 
     def wait_until_still(self):
         end = time.monotonic() + 3.0
-        time.sleep(self.SETTLE)
+        # Counted from the arrival: moving the arm to the imaging position took part of that time already
+        since = time.monotonic() - self.arrived_at if self.arrived_at else 0.0
+        time.sleep(max(0.0, self.SETTLE - since))
         while time.monotonic() < end:
             twist = getattr(self.follower, 'twist', None)
             if twist is None or max(abs(twist[0]), abs(twist[1])) < 3.0 and abs(twist[2]) < 0.02:
                 return
-            time.sleep(0.1)
+            time.sleep(0.03)
         raise Refused('The robot does not stand still')
 
     def choose(self):

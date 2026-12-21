@@ -26,7 +26,7 @@ class ApproachDriver:
     PERIOD = 0.05            # s, 20 cycles per second
     WATCHDOG = 0.25          # s without a cycle: zero speed
     MAX_STALE = 0.5          # s without a camera image or odometry
-    ARM_SETTLE = 1.5         # s after arriving until the arm is given back
+    ARM_SETTLE = 1.5         # s after arriving until the arm is given back, at most: earlier if it looks at the object
     ARM_BEYOND = ap.SHORTFALL * 1000.0     # mm: the arm aims this far behind the object, then it is in the imaging position
 
     def __init__(self, node, drive_node, drive_widget, follower, looker, limits=None):
@@ -164,6 +164,8 @@ class ApproachDriver:
         while time.monotonic() < end and not self.stop_event.is_set():
             self.cycle_time = time.monotonic()
             self.drive_node.publish_velocity(0.0, 0.0, 0.0)
+            if self.looker.settled:
+                return
             self.say('Arrived, the arm settles')
             time.sleep(self.PERIOD)
 

@@ -147,7 +147,10 @@ class Looker(unittest.TestCase):
             self.follower.target = ot.Target(world, self.follower.pose)
             goal, _ = geo.look_at(self.follower.target.in_base(self.follower.pose), K, REFERENCE)
             self.looker.start()
-            time.sleep(3.5)
+            time.sleep(0.3)
+            self.assertFalse(self.looker.settled)           # still on its way
+            time.sleep(3.2)
+            self.assertTrue(self.looker.settled)
             self.looker.stop()
             p = self.positions()
             self.assertLess(np.abs(p[-1] - goal).max(), 1.5, world)

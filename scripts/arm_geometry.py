@@ -162,9 +162,13 @@ def solve(position, closing, tilt_deg, opening, start):
         e = error(q)
     if np.abs(e).max() > 0.5:
         return None
-    # Half a turn of the gripper is the same grip. Take the one nearer to the middle of servo 5.
+    # Half a turn of the gripper is the same grip. Take the one nearer to where servo 5 starts: the wrist
+    # turns at most a quarter turn, and the same grip is always reached the same way
     half_turn = 180 / DEG_PER_PULSE
-    q[4] = (q[4] - 500 + half_turn / 2) % half_turn - half_turn / 2 + 500
+    around = float(start[4])
+    q[4] = (q[4] - around + half_turn / 2) % half_turn - half_turn / 2 + around
+    if not SERVO_MIN <= q[4] <= SERVO_MAX:       # at the end of the range: the other way round
+        q[4] += half_turn if q[4] < SERVO_MIN else -half_turn
     if q.min() < SERVO_MIN or q.max() > SERVO_MAX:
         return None
     return q

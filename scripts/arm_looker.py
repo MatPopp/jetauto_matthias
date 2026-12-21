@@ -56,6 +56,7 @@ class ArmLooker:
     BRAKE = 0.5             # share of ACCEL the braking curve counts on
     LEAD = 0.1              # s: the aim is also calculated for this moment ahead, to know how fast it changes
     SERVO_LAG = 0.12        # s: the servos arrive this much later than commanded, the commands are sent ahead of it
+    SETTLED = 4.0           # servo steps from the aim that count as "looks at it"
     MAX_ERROR = 40.0        # pixels: more is "cannot get it to the image centre"
 
     def __init__(self, arm_node, joints_widget, follower, reference, grip_widget=None):
@@ -72,6 +73,7 @@ class ArmLooker:
         self.end_reason = ''
         self.q5 = 500.0
         self.goal_velocity = np.zeros(4)                        # steps per second, how fast the aim changes now
+        self.settled = False                                    # the commands have reached the aim and do not change any more
         self.beyond = 0.0                                       # mm: aim this far behind the object (seen from the robot)
 
     @property
@@ -86,6 +88,7 @@ class ArmLooker:
         if self.follower.target is None:
             raise RuntimeError('the position of the object is not known')
         self.stop_event.clear()
+        self.settled = False
         self.end_reason = ''
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -125,6 +128,7 @@ class ArmLooker:
                 ahead = self.SERVO_LAG * self.goal_velocity + np.clip(self.SERVO_LAG * (tracking.v - self.goal_velocity),
                                                                        -np.abs(goal - c), np.abs(goal - c))
                 command = c + ahead
+                self.settled = bool(np.abs(goal - c).max() < self.SETTLED and np.abs(tracking.v).max() < 5 * self.SETTLED)
                 pulses = tuple(int(round(v)) for v in command)
                 if pulses != sent:
                     self.node.send_servos(self.PERIOD * 1.5, tuple(zip((1, 2, 3, 4), pulses)))

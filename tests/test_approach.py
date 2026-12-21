@@ -51,6 +51,50 @@ def drive(target, pose=(0.0, 0.0, 0.0), obstacles=None, seen=lambda t: True, sec
     return history, command
 
 
+class Chassis:
+    """The real chassis as measured (2026-12-21, commands against the gyro): it follows 0.1 s late with a lag of 0.1 s,
+    and every wheel ignores speeds below 4 cm/s. The odometry reports the place `odometry` seconds late."""
+    ARM = (0.17706 + 0.17165) / 2
+
+    def __init__(self, delay=0.10, lag=0.10, dead=0.04, odometry=0.12, step=0.01):
+        self.lag, self.dead, self.h = lag, dead, step
+        self.pose, self.wheels = [0.0, 0.0, 0.0], np.zeros(4)
+        self.commands = [(0.0, 0.0, 0.0)] * int(round(delay / step))
+        self.poses = [(0.0, 0.0, 0.0)] * int(round(odometry / step))
+        self.reported = (0.0, 0.0, 0.0)
+        self.wz = 0.0
+
+    def move(self, command, seconds):
+        k = self.ARM
+        for _ in range(int(round(seconds / self.h))):
+            self.commands.append(command)
+            x, y, w = self.commands.pop(0)
+            wanted = np.array([x - y - w * k, x + y - w * k, x + y + w * k, x - y + w * k])
+            wanted[np.abs(wanted) < self.dead] = 0.0
+            self.wheels += (wanted - self.wheels) * self.h / self.lag
+            a, b, c, d = self.wheels
+            vx, vy, self.wz = (a + b + c + d) / 4, (-a + b + c - d) / 4, (-a - b + c + d) / 4 / k
+            co, si = math.cos(self.pose[2]), math.sin(self.pose[2])
+            self.pose[0] += (vx * co - vy * si) * self.h
+            self.pose[1] += (vx * si + vy * co) * self.h
+            self.pose[2] += self.wz * self.h
+            self.poses.append(tuple(self.pose))
+            self.reported = self.poses.pop(0)
+
+
+def drive_real(target, **chassis):
+    """Like drive(), with the measured chassis. Returns (seconds, last command, final place of the target, turn rates)."""
+    approach, robot, t, rates = ap.Approach(), Chassis(**chassis), 0.0, []
+    command = ap.Command()
+    while t < 30 and not command.done:
+        command = approach.step(0.05, to_base(target, robot.reported), True, 0.0, np.zeros((0, 2)), 0.0)
+        robot.move((command.vx, command.vy, command.wz), 0.05)
+        rates.append(robot.wz)
+        t += 0.05
+    robot.move((0.0, 0.0, 0.0), 0.5)
+    return t, command, to_base(target, robot.pose), np.array(rates)
+
+
 def wall(x0, x1, y0, y1, step=0.03):
     xs, ys = np.arange(x0, x1 + 1e-9, step), np.arange(y0, y1 + 1e-9, step)
     return np.array([(x, y) for x in xs for y in ys])
@@ -69,14 +113,14 @@ class Speeds(unittest.TestCase):
         self.assertLessEqual(np.abs(a[:, 2]).max(), L.aw_max * 1.05)
         self.assertLessEqual(np.abs(j[:, :2]).max(), L.jerk * 1.05 * 1.5)
         self.assertLessEqual(np.abs(j[:, 2]).max(), L.jerk_w * 1.05)
-        self.assertLess(abs(v[0]).max(), 0.05)                     # starts from (almost) rest: at most the minimum speed
+        self.assertLess(abs(v[0]).max(), L.v_min + 0.005)            # starts from (almost) rest: at most the minimum speed
 
     def arrived(self, history, command, target):
         self.assertTrue(command.ok, command.text)
         _, pose, _, _ = history[-1]
         x, y = to_base(target, pose)
-        self.assertLess(math.hypot(x - ap.GOAL[0], y - ap.GOAL[1]), 0.02)
-        self.assertLess(abs(math.atan2(y, x) - math.atan2(*ap.GOAL[::-1])), math.radians(2.0))
+        self.assertLess(abs(math.hypot(x, y) - math.hypot(*ap.GOAL)), ap.Limits().tolerance + 0.005)
+        self.assertLess(abs(math.atan2(y, x) - math.atan2(*ap.GOAL[::-1])), ap.Limits().tolerance_angle + 0.01)
 
     def test_goal_is_1_cm_nearer_than_where_the_camera_looks(self):
         self.assertAlmostEqual(math.hypot(*ap.IMAGING_SPOT) - math.hypot(*ap.GOAL), ap.SHORTFALL, places=4)
@@ -115,6 +159,26 @@ class Speeds(unittest.TestCase):
         for target in ((0.1, 0.7), (0.3, -0.8), (-0.5, 0.4)):
             history, command = drive(target, seconds=60)
             self.arrived(history, command, target)
+
+    TARGETS = ((0.129, -0.737), (-0.177, -0.819), (0.6, 0.5), (0.8, 0.0), (0.5, -0.5), (0.25, 0.12), (0.24, -0.1))
+
+    def test_the_real_chassis_does_not_swing(self):
+        for target in self.TARGETS:             # the first two are the recorded drives, 9.0 s and 6.8 s long before
+            seconds, command, (x, y), rates = drive_real(target)
+            self.assertTrue(command.ok, (target, command.text))
+            turning = np.sign(rates[np.abs(rates) > 0.05])
+            self.assertEqual(np.count_nonzero(np.diff(turning)), 0, target)       # never turns back
+            self.assertLess(abs(math.hypot(x, y) - math.hypot(*ap.GOAL)), 0.02, target)
+            self.assertLess(abs(math.atan2(y, x)), math.radians(9), target)
+            self.assertLess(seconds, 6.0, target)
+
+    def test_arrives_with_a_chassis_that_is_slower_or_faster_than_measured(self):
+        for chassis in (dict(delay=0.18, lag=0.15), dict(delay=0.01, lag=0.01, dead=0.0), dict(dead=0.049)):
+            for target in self.TARGETS:
+                seconds, command, (x, y), _ = drive_real(target, **chassis)
+                self.assertTrue(command.ok, (chassis, target, command.text))
+                self.assertLess(abs(math.hypot(x, y) - math.hypot(*ap.GOAL)), 0.03, (chassis, target))
+                self.assertLess(seconds, 7.0, (chassis, target))
 
     def test_never_backs_up(self):
         history, command = drive((0.9, 0.2))
@@ -243,6 +307,7 @@ class FakeLooker:
     def __init__(self):
         self.running, self.beyond, self.on_end, self.stops = False, 0.0, lambda r: None, []
         self.fail = None
+        self.settled = True
 
     def start(self):
         if self.fail:
@@ -336,6 +401,13 @@ class Driver(unittest.TestCase):
         self.assertIsNone(self.widget.interrupt)
         self.assertEqual(self.looker.beyond, 0.0)
         self.assertFalse(self.looker.running)
+
+    def test_ends_as_soon_as_the_arm_looks_at_the_object(self):
+        for settled, least, most in ((True, 0.0, 0.3), (False, 1.4, 1.8)):
+            self.looker.settled = settled
+            begin = time.monotonic()
+            self.driver.hold_until_arm_is_settled()
+            self.assertTrue(least <= time.monotonic() - begin <= most, settled)
 
     def test_stop_stops_within_a_fraction_of_a_second(self):
         self.start()

@@ -17,6 +17,10 @@ Rules:
   object is not seen
 - lidar: if something (except the object itself) is in the way, it stops; the speed is always so low that it can
   stop before it. It does not drive around obstacles. The lidar cannot see low things (below its plane) or behind.
+- the chassis follows its commands about 0.2 s late, and its wheels ignore speeds below about 4 cm/s (measured). So
+  the speeds are chosen for where the robot will be when it has done what was already commanded (otherwise it swings
+  back and forth around the goal), and corrections that small are not tried: the gripper reaches objects from 18 to
+  27 cm ahead, the arm does the rest
 - it never drives backwards (the lidar does not look there): an object that is already closer than the goal ends it
 """
 import math
@@ -35,21 +39,25 @@ MAX_DISTANCE = 3.0                   # m: further than this is not tried
 
 @dataclass
 class Limits:
-    v_max: float = 0.10              # m/s (was 0.20: the camera lost the object)
+    v_max: float = 0.15              # m/s (0.20 was too fast: the camera lost the object)
     a_max: float = 0.35              # m/s2
     jerk: float = 1.5                # m/s3
-    w_max: float = 0.30              # rad/s (was 0.6)
+    w_max: float = 0.45              # rad/s (0.6 was too fast)
     aw_max: float = 1.5              # rad/s2
     jerk_w: float = 6.0              # rad/s3
-    v_min: float = 0.04              # m/s: slower does not move the robot reliably
-    w_min: float = 0.08              # rad/s
-    kp_v: float = 1.5                # 1/s
-    kp_w: float = 2.0                # 1/s
+    v_min: float = 0.05              # m/s: slower does not move the robot reliably
+    w_min: float = 0.28              # rad/s: the same for turning on the spot (wheels at 5 cm/s)
+    delay: float = 0.30              # s: the chassis does what was commanded this long ago
+    kp_v: float = 3.0                # 1/s
+    kp_w: float = 2.5                # 1/s
+    brake_v: float = 0.20            # m/s2: braking towards the goal (gentler than a_max, so that the ramp can follow)
+    brake_w: float = 0.7             # rad/s2
     brake: float = 0.3               # m/s2: used to choose a speed from which the robot can stop in front of an obstacle
-    tolerance: float = 0.015         # m
-    tolerance_angle: float = 0.03    # rad
+    tolerance: float = 0.02          # m: closer to the goal is not corrected
+    tolerance_angle: float = 0.09    # rad: 2 cm to the side at the goal, the arm turns there by itself
+    on_goal: float = 0.3             # a correction ends when this share of the tolerance is left
     too_close: float = 0.03          # m: object nearer than the goal by this much: it does not back up
-    settle: float = 0.5              # s in the tolerance until arrived
+    settle: float = 0.30             # s in the tolerance with speed 0 until arrived (longer than `delay`)
     margin: float = 0.05             # m around the body that must stay free
     stop_gap: float = 0.10           # m: it wants to stand this far before the margin
     ignore_radius: float = 0.18      # m around the object: lidar points there belong to the object
@@ -77,7 +85,10 @@ class Axis:
         self.a_max, self.jerk = a_max, jerk
 
     def step(self, wanted, dt):
-        wanted_a = float(np.clip(4.0 * (wanted - self.v), -self.a_max, self.a_max))
+        # as fast as the acceleration can be taken back in time with the limited jerk: no overshoot
+        error = wanted - self.v
+        wanted_a = min(10.0 * abs(error), 0.8 * math.sqrt(2 * self.jerk * abs(error)), self.a_max)
+        wanted_a = math.copysign(wanted_a, error)
         self.a += float(np.clip(wanted_a - self.a, -self.jerk * dt, self.jerk * dt))
         self.v += self.a * dt
         return self.v
@@ -126,6 +137,8 @@ class Approach:
         self.settled = 0.0
         self.blocked = 0.0
         self.finished = False
+        self.sent = []                   # (dt, vx, vy, wz) of the last `delay` seconds: commanded, but not done yet
+        self.driving = self.turning = False
         self.half = None                 # distance to go at which the turn should be done (half of the first one)
 
     def stop_axes(self):
@@ -159,25 +172,31 @@ class Approach:
             return self.end(f'The object is already {-error * 100:.0f} cm nearer than the goal. '
                             f'Back off by hand and try again (it does not drive backwards)')
 
+        # Where it will be when everything is done that was commanded: from there on the new speeds count
+        coming = np.sum([np.multiply(c[1:], c[0]) for c in self.sent], 0) if self.sent else np.zeros(3)
+        left = error - float(coming[0] * tx + coming[1] * ty) / distance
+        turn_left = turn - float(coming[2])
+        self.driving = left > (L.tolerance * L.on_goal if self.driving else L.tolerance)
+        self.turning = abs(turn_left) > L.tolerance_angle * (L.on_goal if self.turning else 1.0)
+
         # wanted speeds: it drives straight at the object from the start and turns at the same time. The turn is
         # spread so that the robot faces the object when half of the way is done: the turn rate is the angle left
         # divided by the distance left to the half point, times the speed.
         if self.half is None:
             self.half = error / 2
         speed = 0.0
-        if error > L.tolerance:
-            speed = min(L.v_max, L.kp_v * error, math.sqrt(2 * L.brake * (error - L.tolerance / 2)))
+        if self.driving:
+            speed = min(L.v_max, L.kp_v * left, math.sqrt(2 * L.brake_v * left))
             speed = max(speed, L.v_min)
         spin = 0.0
-        if abs(turn) > L.tolerance_angle:
-            to_half = error - self.half
+        if self.turning:
+            spin = min(L.w_max, L.kp_w * abs(turn_left), math.sqrt(2 * L.brake_w * abs(turn_left)))
+            to_half = left - self.half
             if speed > 0 and to_half > 0.02:
-                spin = turn * max(math.hypot(self.x.v, self.y.v), 0.5 * speed) / to_half
-            else:
-                spin = L.kp_w * turn
-            spin = float(np.clip(spin, -L.w_max, L.w_max))
-            if abs(spin) < L.w_min:
-                spin = math.copysign(L.w_min, turn)
+                spin = min(spin, abs(turn_left) * max(math.hypot(self.x.v, self.y.v), 0.5 * speed) / to_half)
+            if speed == 0:                  # while it drives, the wheels turn anyway
+                spin = max(spin, L.w_min)
+            spin = math.copysign(spin, turn_left)
         if not seen:
             speed *= L.lost_slow
             spin *= L.lost_slow
@@ -213,6 +232,9 @@ class Approach:
             kick = min(L.v_min, push) / push
             self.x.v, self.y.v = wanted[0] * kick, wanted[1] * kick
         vx, vy, wz = self.x.step(wanted[0], dt), self.y.step(wanted[1], dt), self.w.step(wanted[2], dt)
+        self.sent.append((dt, vx, vy, wz))
+        while sum(c[0] for c in self.sent[1:]) >= L.delay:
+            self.sent.pop(0)
 
         if speed == 0.0 and spin == 0.0:
             self.settled += dt

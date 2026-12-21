@@ -6,6 +6,7 @@ The camera does not see the gripper and has no depth readings close to an object
 one image (grip_plan.py), and while moving only the positions reported by the servos are used: to correct the
 sagging of the arm, to notice that it is blocked, and to check if something is between the fingers.
 """
+import contextlib
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from geometry_msgs.msg import Twist
 from std_srvs.srv import Trigger
 
 import arm_geometry as geo
+from arm_profile import Limits, profile
 from grip_plan import plan_grip, safe_way, to_base
 
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'grip_config.json')
@@ -38,11 +40,48 @@ class Refused(Exception):
     """Nothing was moved."""
 
 
+class Timing:
+    """How long the parts of an action took: name -> [number, total seconds, longest]. Thread safe enough: one action at a time."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.stats = {}
+        self.notes = []
+        self.started = time.monotonic()
+
+    def add(self, name, seconds):
+        entry = self.stats.setdefault(name, [0, 0.0, 0.0])
+        entry[0] += 1
+        entry[1] += seconds
+        entry[2] = max(entry[2], seconds)
+
+    @contextlib.contextmanager
+    def measure(self, name):
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.add(name, time.monotonic() - started)
+
+    def text(self):
+        """One line per kind of part. Servo reads are also inside the settling and closing."""
+        lines = [f'{time.monotonic() - self.started:.1f} s in all']
+        for name, (n, total, longest) in self.stats.items():
+            lines.append(f'{name}: {total:.2f} s' + (f' ({n}x, {total / n * 1000:.0f} ms each, longest '
+                                                     f'{longest * 1000:.0f} ms)' if n > 1 else ''))
+        return '\n'.join(lines + self.notes)
+
+
 class ArmMover:
     """Moves the servos in short pieces, so that a stop takes effect within a fraction of a second."""
-    SPEED = 300.0          # servo steps per second (72 degrees per second)
-    SPEED_NEAR = 180.0     # ... down to an object and up again
-    SPEED_GRIPPER = 750.0
+    PERIOD = 0.05          # s between two commands of the arm, each lasts as long
+    FREE = Limits(v_max=300.0, a_max=900.0, j_max=6000.0)      # free moves (steps per second, per second², per second³)
+    NEAR = Limits(v_max=300.0, a_max=900.0, j_max=5000.0, v_land=60.0)    # down to an object and up: the shoulder
+                                                                           # carries the most there, slow end
+    SPEED_GRIPPER = 1500.0   # the fingers are light: opening, and closing until shortly before the object
+    SPEED_CLOSING = 750.0    # the last part of closing, where the fingers touch the object (75 steps per piece)
     PIECE = 0.1            # s
     BLOCKED = 14.0         # a servo that stays this far behind is blocked
     STOPPED = 130.0        # gripper: this far behind its command while closing = something stops it
@@ -57,9 +96,14 @@ class ArmMover:
         self.gripper = None
         self.hold = None                   # gripper command that keeps squeezing an object
         self.started = False               # the positions above are valid for the current action
+        self.timing = Timing()
 
     def read(self, ids=ARM):
         """Real servo positions."""
+        with self.timing.measure('servo read' if ids == ARM else 'gripper read'):
+            return self._read(ids)
+
+    def _read(self, ids):
         for _ in range(4):
             done, futures = threading.Event(), []
             self.node.query_servo_positions(ids, lambda f: (futures.append(f), done.set()))
@@ -76,8 +120,13 @@ class ArmMover:
         if self.stop_event.is_set():
             raise Stopped()
 
-    def wait(self, seconds):
-        if self.stop_event.wait(seconds):
+    def wait(self, seconds, why=None):
+        """why: what for, summed up in the timing line. Without: part of a movement."""
+        started = time.monotonic()
+        stopped = self.stop_event.wait(seconds)
+        if why:
+            self.timing.add(f'waiting for {why}', time.monotonic() - started)
+        if stopped:
             raise Stopped()
 
     def start(self):
@@ -95,29 +144,67 @@ class ArmMover:
         self.arm = np.array(q, float)
 
     def _pieces(self, distance, speed):
-        n = max(1, math.ceil(distance / speed / self.PIECE))
+        """The gripper: shares 0..1 of its way, one for each piece (0.1 s) of the move."""
+        n = max(1, math.ceil(distance / speed / 0.1))
         for i in range(1, n + 1):
             self.check_stop()
-            yield (1 - math.cos(math.pi * i / n)) / 2    # start and end smoothly
-            self.wait(self.PIECE)
+            yield (1 - math.cos(math.pi * i / n)) / 2
+            self.wait(0.1)
 
-    def move(self, q, speed=SPEED):
-        start, q = self.arm.copy(), np.asarray(q, float)
-        for share in self._pieces(np.abs(q - start).max(), speed):
-            self._send(start + (q - start) * share, self.PIECE)
+    def move(self, q, limits=None):
+        self.move_path([q], limits)
 
-    def settle(self):
-        """Waits until the arm stands still and corrects what the servos are off by."""
-        for attempt in range(4):
-            self.wait(0.3)
-            off = self.arm - self.read()
-            if np.abs(off).max() > self.BLOCKED and attempt > 0:
-                raise MotionError(f'Servo {int(np.abs(off).argmax()) + 1} is blocked')
-            if np.abs(off).max() <= 1.5:
-                return
-            if attempt < 3:
+    def move_path(self, waypoints, limits=None):
+        """The arm through the waypoints in one smooth motion (arm_profile.py), without stopping at them."""
+        self._play(profile([self.arm] + [np.asarray(w, float) for w in waypoints], limits or self.FREE, self.PERIOD))
+
+    def _play(self, points):
+        with self.timing.measure('arm moves'):
+            begin = time.monotonic()
+            for p in points[1:]:
+                self.check_stop()
+                self.wait(max(0.0, begin + p.t - self.PERIOD - time.monotonic()))
+                self._send(p.q, self.PERIOD)
+            self.wait(self.PERIOD)
+
+    SETTLE_FIRST = 0.15    # s after the last command, before the arm is looked at
+    SETTLE_POLL = 0.08     # s between two looks, while it still moves
+
+    def settle(self, tolerance=1.5, correct=True):
+        """Waits until the arm stands still and corrects what the servos are off by.
+
+        Looks as soon as the last command is over and returns if the arm is within `tolerance` of where it was sent.
+        If it is not and two looks in a row show the same, it is not moving any more but sags (or is blocked): with
+        `correct` the command is corrected by a soft move, otherwise (or if it stays off) it is blocked.
+        """
+        with self.timing.measure('settling'):
+            previous, corrections = None, 0
+            self.wait(self.SETTLE_FIRST, 'the arm to stand still')
+            for _ in range(12):
+                real = self.read()
+                off = self.arm - real
+                if previous is None:
+                    self.timing.notes[:] = [f'servo 2 behind its command after the move: {off[1]:.0f} steps']
+                if np.abs(off).max() <= tolerance:
+                    return
+                still = previous is not None and np.abs(real - previous).max() <= 1.5
+                previous = real
+                if not still:
+                    self.wait(self.SETTLE_POLL, 'the arm to stand still')
+                    continue
+                if (corrections >= 1 or not correct) and np.abs(off).max() > self.BLOCKED:
+                    worst = int(np.abs(off).argmax())
+                    raise MotionError(f'Servo {worst + 1} is blocked: sent {self.arm[worst] + self.sag[worst]:.0f}, '
+                                      f'reads {real[worst]:.0f}')
+                if corrections >= 3 or not correct:
+                    return
                 self.sag = np.clip(self.sag + off, -self.MAX_SAG, self.MAX_SAG)
-                self._send(self.arm, 0.2)
+                # to the corrected command, softly
+                self._play(profile([self.arm - np.clip(off, -self.MAX_SAG, self.MAX_SAG), self.arm],
+                                   Limits(v_max=80.0, a_max=300.0, j_max=2000.0, v_land=40.0, land=10.0), self.PERIOD))
+                corrections += 1
+                previous = None
+                self.wait(0.1, 'the arm to stand still')
 
     def move_gripper(self, pulse, speed=SPEED_GRIPPER):
         start = self.gripper
@@ -125,23 +212,44 @@ class ArmMover:
             self.gripper = start + (pulse - start) * share
             self.node.send_servos(self.PIECE, ((GRIPPER, int(round(self.gripper))),))
 
-    def close_gripper(self, closed):
-        """Closes until the fingers are stopped, at most to `closed`. Returns (stopped at, command)."""
-        while True:
-            self.move_gripper(min(closed, self.gripper + 75))
-            at = self.read((GRIPPER,))[0]
-            if self.gripper >= closed or self.gripper - at > self.STOPPED:
-                break
-        # Wait until the fingers do not move any more
-        for _ in range(15):
-            self.wait(0.2)
+    def gripper_arrives(self):
+        """After a fast move: waits until the fingers are where they were sent, or do not move any more (an object).
+
+        Otherwise the fingers would still be behind their command, which looks like an object stopping them."""
+        at = None
+        for _ in range(8):
             before, at = at, self.read((GRIPPER,))[0]
-            if abs(at - before) <= 2:
-                break
-        # Keep squeezing, but not with all the servo has: it gets hot
-        self.move_gripper(min(closed, at + self.SQUEEZE))
-        self.wait(0.3)
-        return self.read((GRIPPER,))[0], self.gripper
+            if abs(self.gripper - at) <= 20 or (before is not None and abs(at - before) <= 2):
+                return
+            self.wait(0.05, 'the fingers to arrive')
+
+    FAST_UNTIL = 80.0      # gripper: closes quickly until this far (steps) before the place where the object should be
+
+    def close_gripper(self, closed, expected=None):
+        """Closes until the fingers are stopped, at most to `closed`. Returns (stopped at, command).
+
+        expected: the pulse at which the object should stop the fingers. Until a little before that, the gripper
+        closes in one go, then in small steps with a look at the fingers after each.
+        """
+        with self.timing.measure('closing'):
+            if expected is not None and self.gripper < expected - self.FAST_UNTIL:
+                self.move_gripper(min(closed, expected - self.FAST_UNTIL))
+                self.gripper_arrives()
+            while True:
+                self.move_gripper(min(closed, self.gripper + 75), speed=self.SPEED_CLOSING)
+                at = self.read((GRIPPER,))[0]
+                if self.gripper >= closed or self.gripper - at > self.STOPPED:
+                    break
+            # Wait until the fingers do not move any more
+            for i in range(25):
+                self.wait(0.06 if i == 0 else 0.12, 'the fingers to stop')
+                before, at = at, self.read((GRIPPER,))[0]
+                if abs(at - before) <= 2:
+                    break
+            # Keep squeezing, but not with all the servo has: it gets hot
+            self.move_gripper(min(closed, at + self.SQUEEZE))
+            self.wait(0.1, 'the squeeze')
+            return self.read((GRIPPER,))[0], self.gripper
 
     def commanded(self):
         """{servo: position} since start(), empty if this action has not moved the arm."""
@@ -195,6 +303,7 @@ class GripWidget:
         self.select = pn.widgets.Select(name='Object', options={}, width=310)
         self.select.param.watch(lambda event: self.draw(), 'value')
         self.status = pn.pane.Str('Start with "Imaging position".', width=640)
+        self.timing_text = pn.pane.Str('', width=640, styles={'color': '#666', 'font-size': '12px'})
         self.correction_text = pn.widgets.StaticText(name='Correction', value='')
         self.show_correction()
         self.picture = pn.pane.JPG(None, width=640)
@@ -217,6 +326,7 @@ class GripWidget:
                    button('Put down', self.put_down, width=95)),
             self.put_angle,
             self.status,
+            self.timing_text,
             pn.Row(*nudges),
             self.correction_text,
             self.picture)
@@ -227,6 +337,11 @@ class GripWidget:
     def say(self, text):
         self.status.object = text
         self.node.get_logger().info(f'Grip: {text}')
+
+    def show_timing(self, name):
+        text = self.mover.timing.text()
+        self.timing_text.object = f'Time for "{name}": ' + text.replace('\n', ' | ')
+        self.node.get_logger().info(f'Grip timing "{name}": ' + text.replace('\n', ', '))
 
     def show_correction(self):
         x, y, z = self.config['correction_mm']
@@ -247,6 +362,7 @@ class GripWidget:
         def work():
             self.mover.stop_event.clear()
             self.mover.started = False
+            self.mover.timing.reset()
             self.joints.pause()
             try:
                 action()
@@ -262,6 +378,7 @@ class GripWidget:
                 self.hovering = None
                 self.say(f'Error during "{name}": {e}')
             finally:
+                self.show_timing(name)
                 try:
                     self.joints.resume(self.mover.commanded())
                 finally:
@@ -273,25 +390,43 @@ class GripWidget:
     def floor_z(self):
         return geo.FLOOR_Z + self.config['correction_mm'][2]
 
-    def travel(self, goal, opening):
+    def travel(self, goal, opening, exact=True):
         way = safe_way(self.mover.arm, goal, self.config['imaging_pose'], opening, self.floor_z())
         if way is None:
             raise MotionError('No free way from here. Lift the arm with the joysticks first')
-        for q in way:
-            self.mover.move(q)
-        self.mover.settle()
+        self.mover.move_path(way)
+        if exact:
+            self.mover.settle()
+        else:       # only until it stands still, the exact place does not matter
+            self.mover.settle(tolerance=self.LOW_OFF, correct=False)
 
     def go_imaging(self):
         self.hovering = None
         self.say('Moving to the imaging position ...')
         self.mover.start()
-        self.travel(self.config['imaging_pose'], geo.pulse_to_opening(self.mover.gripper))
+        self.travel(self.config['imaging_pose'], geo.pulse_to_opening(self.mover.gripper), exact=False)
         self.say('At the imaging position.')
 
+    # Servo steps from the imaging position that do not matter for an image: the grips are calculated with where the
+    # arm really is. Turning (servo 1) and nodding (servo 4) only move what the camera sees by up to 2 - 3 cm
+    NEAR_IMAGING = np.array([40.0, 12.0, 12.0, 25.0, 12.0])
+
+    def is_near_imaging(self, pulses):
+        return bool((np.abs(np.asarray(pulses, float) - self.config['imaging_pose']) <= self.NEAR_IMAGING).all())
+
+    def arm_waits_near_imaging(self, seconds=1.5):
+        """True as soon as the arm stands still near enough to the imaging position to take the image from there."""
+        end, at = time.monotonic() + seconds, None
+        while time.monotonic() < end:
+            before, at = at, self.mover.read()
+            if before is not None and np.abs(at - before).max() <= 1:
+                return self.is_near_imaging(at)
+            self.mover.wait(0.06, 'the arm to stand still')
+        return False
+
     def find_grips(self):
-        pose = np.array(self.config['imaging_pose'], float)
         before = self.mover.read()
-        if np.abs(before - pose)[:4].max() > 12:
+        if not self.is_near_imaging(before):
             self.say('The arm is not at the imaging position.')
             return
         self.plans, self.hovering, self.driven = [], None, False
@@ -299,10 +434,15 @@ class GripWidget:
         if not self.capture_client.wait_for_service(timeout_sec=3.0):
             raise MotionError('grip_suggestion_node.py is not running')
         done, futures = threading.Event(), []
+        asked = time.monotonic()
         self.capture_client.call_async(Trigger.Request()).add_done_callback(
             lambda f: (futures.append(f), done.set()))
+        if self.held is None:       # the camera does not see the gripper: opens while the image is analysed
+            self.mover.start()
+            self.open_gripper()
         if not done.wait(25.0):
             raise MotionError('No answer from the grip suggestion')
+        self.mover.timing.add('image and grip suggestion', time.monotonic() - asked)
         self.mover.check_stop()
         reply = futures[0].result()
         if not reply.success:
@@ -321,19 +461,24 @@ class GripWidget:
             self.highest_z = float(to_base((0, 0, scene['nearest_depth']), self.image_pulses)[2])
 
         # For every object the best grip that the arm can reach, otherwise its best one with the reason
+        planning = time.monotonic()
         by_object = {}
         for grip in scene['grips']:
             self.mover.check_stop()
             known = by_object.get(grip['object_index'])
             if known is None or known.problem:
-                plan = self.plan(grip)
+                plan = self.plan(grip, hint=False)
                 if known is None or not plan.problem:
                     by_object[grip['object_index']] = plan
-        plans = sorted(by_object.values(), key=lambda p: bool(p.problem))   # keeps the ranking
+        # Only what stays unreachable gets the (slow) hint in which direction to drive
+        plans = [self.plan(p.grip) if p.hint_missing else p
+                 for p in by_object.values()]
+        plans.sort(key=lambda p: bool(p.problem))   # keeps the ranking
         options = {}
         for i, p in enumerate(plans):
             text = p.problem or f'{p.grip["rating"]}, tilt {p.tilt:.0f}°'
             options[f'{i + 1}: {p.grip["width"]:.0f} mm, {text}'] = i
+        self.mover.timing.add('planning', time.monotonic() - planning)
         self.plans = plans
         self.select.options = options
         if plans:
@@ -342,8 +487,8 @@ class GripWidget:
         possible = sum(not p.problem for p in plans)
         self.say(f'{len(plans)} objects, {possible} can be gripped from here.')
 
-    def plan(self, grip):
-        return plan_grip(grip, self.image_pulses, self.config['correction_mm'], self.highest_z)
+    def plan(self, grip, hint=True):
+        return plan_grip(grip, self.image_pulses, self.config['correction_mm'], self.highest_z, hint=hint)
 
     def selected(self):
         if not self.plans or self.select.value is None:
@@ -389,15 +534,16 @@ class GripWidget:
     def move_above(self, plan):
         self.say('Moving above the object ...')
         self.hovering = None
-        self.travel(plan.path[0], plan.grip['width'])
         if self.held is None:
-            self.open_gripper()
+            self.open_gripper()      # while the arm stands still: opening needs current, the shoulder has enough to do
+        self.travel(plan.path[0], plan.grip['width'])
         self.hovering = plan
 
     def open_gripper(self):
         """Completely, so that the fingers pass the object even if the arm is not accurate."""
-        self.mover.move_gripper(geo.GRIPPER_OPEN)
-        self.mover.wait(0.3)
+        if abs(self.mover.gripper - geo.GRIPPER_OPEN) > 15:      # the real position is a few steps off the command
+            self.mover.move_gripper(geo.GRIPPER_OPEN)
+            self.mover.wait(0.3, 'the gripper to open')
         opening = geo.pulse_to_opening(self.mover.read((GRIPPER,))[0])
         if opening < 50:
             raise MotionError(f'The gripper opened only {opening:.0f} mm')
@@ -410,14 +556,30 @@ class GripWidget:
         self.mover.start()
         if self.is_holding():
             raise Refused('There is an object in the gripper, put it down first')
-        if not self.is_above(plan):
-            self.move_above(plan)
         self.hovering = None
-        self.open_gripper()     # may have been changed with the slider since
-        self.go_down(plan)
+        self.open_gripper()     # while the arm stands still; may also have been changed with the slider since
+        self.say('Going down ...')
+        above, grip = plan.path
+        if self.is_above(plan):
+            way = [grip]
+        else:
+            way = safe_way(self.mover.arm, above, self.config['imaging_pose'], plan.grip['width'], self.floor_z())
+            if way is None:
+                raise MotionError('No free way from here. Lift the arm with the joysticks first')
+            way = way + [grip]
+        try:
+            if self.corner_is_free(way, plan):
+                self.mover.move_path(way, self.mover.NEAR)      # above the object and down without stopping
+            else:
+                self.travel(above, plan.grip['width'])
+                self.mover.move_path([grip], self.mover.NEAR)
+            self.mover.settle(tolerance=self.LOW_OFF, correct=False)
+        except MotionError as e:
+            self.mover.move(above, self.mover.NEAR)
+            raise MotionError(f'{e} on the way down, went back up')
 
         self.say('Closing ...')
-        at, command = self.mover.close_gripper(plan.close_pulse)
+        at, command = self.mover.close_gripper(plan.close_pulse, geo.opening_to_pulse(plan.grip['width']))
         opening, wanted = geo.pulse_to_opening(at), geo.pulse_to_opening(command)
         expected = f'{plan.grip["width"]:.0f} mm'
         if command - at <= self.HELD:
@@ -427,12 +589,12 @@ class GripWidget:
                 reason += f'. But they only close to {wanted:.0f} mm here, so a thing this thin cannot be noticed'
             self.let_go(reason)
             self.mover.move_gripper(geo.GRIPPER_OPEN)
-            self.go_up(plan)
+            self.go_up(plan, settle=False)
             self.say(f'Nothing between the fingers: {reason}.')
             return
         self.held, self.held_opening, self.mover.hold = plan, opening, command
         self.say(f'Something stops the fingers at {opening:.0f} mm (expected {expected}). Lifting ...')
-        self.go_up(plan)
+        self.go_up(plan, settle=False)
         at = self.mover.read((GRIPPER,))[0]
         after = geo.pulse_to_opening(at)
         if command - at <= self.HELD:
@@ -443,21 +605,32 @@ class GripWidget:
             self.say(f'Holding the object, the fingers are {after:.0f} mm apart (expected {expected}), '
                      f'gripped at {plan.closing_deg:.0f}°.')
 
+    LOW_OFF = 8.0          # servo steps the arm may stay below its command when lowered (it carries the load)
+
+    def corner_is_free(self, way, plan):
+        """The smooth path cuts the corner above the object: is that part free of the floor and the robot?"""
+        if len(way) < 2:
+            return True
+        above = np.asarray(way[-2], float)
+        reach = geo.tip_offset(plan.grip['width'])[0]
+        points = profile([self.mover.arm] + [np.asarray(w, float) for w in way], self.mover.NEAR, self.mover.PERIOD)
+        return not any(geo.collision(p.q, reach, self.floor_z(), 3.0, 3.0) for p in points
+                       if np.abs(p.q - above).max() <= 2 * self.mover.NEAR.blend)
+
     def go_down(self, plan):
         self.say('Going down ...')
         above, grip = plan.path
-        sag = self.mover.sag.copy()
         try:
-            self.mover.move(grip, speed=self.mover.SPEED_NEAR)
-            self.mover.settle()
+            self.mover.move(grip, self.mover.NEAR)
+            self.mover.settle(tolerance=self.LOW_OFF, correct=False)
         except MotionError as e:
-            self.mover.sag = sag       # what was learned while blocked is wrong
-            self.mover.move(above, speed=self.mover.SPEED_NEAR)
+            self.mover.move(above, self.mover.NEAR)
             raise MotionError(f'{e} on the way down, went back up')
 
-    def go_up(self, plan):
-        self.mover.move(plan.path[0], speed=self.mover.SPEED_NEAR)
-        self.mover.settle()
+    def go_up(self, plan, settle=True):
+        self.mover.move(plan.path[0], self.mover.NEAR)
+        if settle:
+            self.mover.settle()
 
     def put_down(self):
         self.mover.start()
@@ -466,7 +639,7 @@ class GripWidget:
         plan, angle = self.held, self.put_angle.value
         if angle is not None:
             plan = plan_grip(plan.grip, plan.image_pulses, self.config['correction_mm'], plan.highest_z,
-                             closing_deg=angle % 180)
+                             closing_deg=angle % 180, wrist=self.mover.arm[4])     # not the long way round
             if plan.problem:
                 raise Refused(f'Cannot put it down at {angle:.0f}°: '
                               f'{plan.problem.replace(" and take a new image", "")}')
@@ -475,7 +648,7 @@ class GripWidget:
         self.go_down(plan)
         self.let_go('the last object was already put down')
         self.mover.move_gripper(geo.GRIPPER_OPEN)
-        self.mover.wait(0.3)
+        self.mover.wait(0.3, 'the gripper to open')
         self.go_up(plan)
         self.say(f'Put down at {plan.closing_deg:.0f}°.')
 

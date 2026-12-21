@@ -32,6 +32,7 @@ class PlanConfig:
 class GripPlan:
     grip: dict
     problem: str = ''              # why it cannot be done, '' = it can
+    hint_missing: bool = False     # problem without the search for the direction to drive (plan_grip(hint=False))
     top: tuple = (0, 0, 0)         # gripped surface, base_link
     target: tuple = (0, 0, 0)      # fingertips when gripping, base_link, without the correction
     tilt: float = 0.0              # degrees
@@ -48,14 +49,20 @@ def to_base(point, image_pulses):
     return pose[:3, :3] @ np.asarray(point, float) + pose[:3, 3]
 
 
-def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None):
+def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None, hint=True,
+              wrist=None):
     """grip: dict with point, angle, width, drop, rating, problems. image_pulses: servos 1 - 5 at the image.
 
     correction: added to every gripper position, found by comparing with the real arm.
     highest_z: top of the highest object in the image (base_link).
     closing_deg: closing direction seen from above, in degrees (see GripPlan), default = as the grip needs it.
+    hint: if it cannot be reached, search in which direction to drive (takes a few 0.1 s), otherwise only say why.
+    wrist: where servo 5 is now, default: as at the image. It turns from there by at most a quarter turn.
     """
     cfg = config or PlanConfig()
+    start = np.array(image_pulses, float)          # the arm solutions near this one are wanted
+    if wrist is not None:
+        start[4] = wrist
     plan = GripPlan(grip, image_pulses=tuple(image_pulses), highest_z=highest_z)
     if grip['rating'] == NOT_GRIPPABLE:
         plan.problem = 'not grippable: ' + ', '.join(grip['problems'])
@@ -97,17 +104,20 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
         hover_z = max(hover_z, highest_z + cfg.others_gap)
     plan.hover_height = hover_z - top[2]
 
-    path, reason = _find_path(target, closing, grip['width'], hover_z, image_pulses, correction, cfg)
+    path, reason = _find_path(target, closing, grip['width'], hover_z, start, correction, cfg)
     if path:
         plan.path, plan.tilt = path
         return plan
 
     # Tell in which direction the robot has to drive
     plan.problem = reason
+    if not hint:
+        plan.hint_missing = True
+        return plan
     for distance in range(10, 260, 10):
         for sign, word in ((-1, 'forward'), (1, 'back')):
             moved = target + np.array([sign * distance, 0, 0])
-            if _find_path(moved, closing, grip['width'], hover_z, image_pulses, correction, cfg)[0]:
+            if _find_path(moved, closing, grip['width'], hover_z, start, correction, cfg)[0]:
                 plan.problem = f'{reason}, drive about {distance / 10:.0f} cm {word} and take a new image'
                 return plan
     return plan

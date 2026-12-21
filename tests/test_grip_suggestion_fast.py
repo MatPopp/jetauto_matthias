@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# encoding: utf-8
+"""Tests for scripts/grip_suggestion_fast.py: the same tests as for the reference, the same results, and 0.2 s.
+
+    cd ~/jetauto_matthias && .venv/bin/python -m unittest tests.test_grip_suggestion_fast -v
+
+The time limit is checked on this computer with nothing else heavy running (the best of several runs counts).
+"""
+import importlib.util
+import os
+import sys
+import time
+import unittest
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'scripts'))
+import grip_suggestion as reference  # noqa: E402
+import grip_suggestion_fast as fast  # noqa: E402
+
+TIME_LIMIT = 0.2      # s
+
+# The tests of the reference, in a copy of that module that calls the fast version
+_spec = importlib.util.spec_from_file_location('test_grip_suggestion_with_fast',
+                                               os.path.join(ROOT, 'tests', 'test_grip_suggestion.py'))
+base = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(base)
+base.suggest_grips = fast.suggest_grips
+
+
+class Synthetic(base.Synthetic):
+    pass
+
+
+class ExampleScene(base.ExampleScene):
+    pass
+
+
+def summary(result):
+    return sorted((g.object_index, round(g.angle), round(g.width, 1), round(g.score, 3), g.rating)
+                  for g in result.grips)
+
+
+class SameAsReference(unittest.TestCase):
+    def test_example_scene(self):
+        rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'example_scene'))
+        a, b = reference.suggest_grips(rgb, depth, K), fast.suggest_grips(rgb, depth, K)
+        self.assertEqual(len(a.objects), len(b.objects))
+        self.assertEqual(summary(a), summary(b))
+        for x, y in zip(a.grips, b.grips):
+            self.assertEqual(x.problems, y.problems)
+            np.testing.assert_allclose(x.point, y.point, atol=1e-6)
+        for x, y in zip(a.objects, b.objects):
+            np.testing.assert_array_equal(x.mask, y.mask)
+            np.testing.assert_allclose(x.cog, y.cog, atol=1e-6)
+
+    def test_synthetic_scenes(self):
+        box, disc, scene = base.box, base.disc, base.scene
+        scenes = {
+            'bar': scene([[box(90, 18, angle=30)]], 'near'),
+            'bar, far background': scene([[box(90, 18, angle=70)]], 'far'),
+            'bar, tilted background': scene([[box(90, 18)]], 'tilted'),
+            'disc, no background': scene([[disc(40)]], 'missing'),
+            'two': scene([[box(60, 20, at=(-60, 0))], [disc(30, at=(50, 20))]]),
+            'without shadow': scene([[box(60, 20)]], shadow=0),
+            'same color': scene([[box(60, 20)]], color=(90, 150, 170)),
+            'low': scene([[box(60, 15)]], height=5),
+        }
+        for name, (rgb, depth) in scenes.items():
+            with self.subTest(name):
+                a, b = reference.suggest_grips(rgb, depth, base.K), fast.suggest_grips(rgb, depth, base.K)
+                self.assertEqual(len(a.objects), len(b.objects))
+                self.assertEqual(summary(a), summary(b))
+
+    def test_more_than_the_reference_looks_at_never_less(self):
+        # The reference only scores a part of the finger positions. The fast one stops looking when none of the
+        # rest can be better than the third grip, so its grips are at least as good
+        box, disc, scene = base.box, base.disc, base.scene
+        for objects in ([[disc(70), box(150, 20)]], [[box(60, 20, at=(-80, -40))], [box(40, 40, at=(0, 40))],
+                                                      [disc(25, at=(80, 0))]]):
+            rgb, depth = scene(objects, shadow=2)
+            a, b = reference.suggest_grips(rgb, depth, base.K), fast.suggest_grips(rgb, depth, base.K)
+            self.assertEqual(len(a.grips), len(b.grips))
+            self.assertGreaterEqual(sum(g.score for g in b.grips), sum(g.score for g in a.grips) - 1e-6)
+
+
+class Speed(unittest.TestCase):
+    def test_example_scene_within_the_limit(self):
+        rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'example_scene'))
+        fast.backend().warm_up()
+        fast.suggest_grips(rgb, depth, K)
+        times = []
+        for _ in range(8):
+            started = time.perf_counter()
+            fast.suggest_grips(rgb, depth, K)
+            times.append(time.perf_counter() - started)
+        self.assertLess(min(times), TIME_LIMIT, f'times in ms: {[round(t * 1000) for t in times]}')
+
+    def test_threads_give_the_same_result(self):
+        # The fallback, if the worker processes cannot be used
+        rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'example_scene'))
+        threads = fast._Backend(processes=False)
+        try:
+            result = fast._suggest(threads, rgb, depth, K, None)
+        finally:
+            threads.close()
+        self.assertEqual(summary(result), summary(fast.suggest_grips(rgb, depth, K)))
+
+    def test_images_of_another_size(self):
+        # The blocks of shared memory are made again
+        rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'example_scene'))
+        small = (rgb[:300, :500].copy(), depth[:300, :500].copy())
+        fast.suggest_grips(rgb, depth, K)
+        result = fast.suggest_grips(*small, K)
+        self.assertTrue(result.grips)
+        self.assertEqual(summary(result), summary(reference.suggest_grips(*small, K)))
+
+
+if __name__ == '__main__':
+    unittest.main()

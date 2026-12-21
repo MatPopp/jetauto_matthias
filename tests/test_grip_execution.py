@@ -98,6 +98,28 @@ class Planning(unittest.TestCase):
         self.assertIn('forward', far.problem)
         self.assertFalse(far.path)
 
+    def test_wrist_turns_the_short_way(self):
+        # closing forward / back and 14 mm wide: a quarter turn from the imaging pose, either side of the middle
+        c = np.array([math.cos(math.radians(176)), math.sin(math.radians(176)), 0])
+        for start5 in (515, 128, 856, 300):
+            start = np.array(IMAGING, float)
+            start[4] = start5
+            q = geo.solve((190, 10, 10), c, 0, 20, start)
+            self.assertIsNotNone(q)
+            self.assertLess(abs(q[4] - start5), 0.5 * 180 / geo.DEG_PER_PULSE + 1)
+        # the same grip is reached the same way, whatever the wrist did before it
+        plans = [plan_grip(grip_at(190, 10, 14, 14), np.array(IMAGING, float), (14, 6, 0)) for _ in range(2)]
+        self.assertEqual(plans[0].path[0][4], plans[1].path[0][4])
+
+    def test_direction_hint_only_on_request(self):
+        grip = grip_at(330, 0, 30, 30)
+        quick = plan_grip(grip, IMAGING, hint=False)
+        self.assertTrue(quick.problem)
+        self.assertNotIn('forward', quick.problem)
+        self.assertTrue(quick.hint_missing)
+        self.assertIn('forward', plan_grip(grip, IMAGING).problem)
+        self.assertFalse(plan_grip(grip_at(190, 10, 29, 29), IMAGING, hint=False).hint_missing)
+
     def test_tall_neighbor(self):
         plan = plan_grip(grip_at(190, 10, 12, 12), IMAGING, highest_z=geo.FLOOR_Z + 50)
         self.assertEqual(plan.problem, '')
@@ -217,7 +239,7 @@ class Execution(unittest.TestCase):
         self.assertIn('put it down', self.do(w, w.go_above))
         self.do(w, w.go_imaging)
         self.assertAlmostEqual(self.joints.shown[10], squeezing, delta=2)
-        self.assertLess(max(abs(self.arm.pos[i + 1] - IMAGING[i]) for i in range(5)), 3)   # in spite of the sagging
+        self.assertLess(max(abs(self.arm.pos[i + 1] - IMAGING[i]) for i in range(5)), gw.GripWidget.LOW_OFF)   # sags a little
         self.assertEqual(self.arm.pos[10], geo.opening_to_pulse(29))      # still holding
         self.assertIn('Put down', self.do(w, w.put_down))
         self.assertEqual(self.arm.pos[10], geo.GRIPPER_OPEN)
@@ -234,6 +256,66 @@ class Execution(unittest.TestCase):
         np.testing.assert_allclose(self.arm.tip(21) - before, (0, 6, 0), atol=1.5)
         with open(w.config_file) as f:
             self.assertEqual(json.load(f)['correction_mm'], [0, 6, 0])
+
+    def test_gripper_opens_while_the_arm_stands_still(self):
+        w = self.make()
+        self.arm.pos[10] = 400.0       # closed a bit
+        self.do(w, w.go_above)
+        first_gripper = next(i for i, (_, t) in enumerate(self.arm.log) if 10 in t)
+        first_arm = next(i for i, (_, t) in enumerate(self.arm.log) if 1 in t)
+        self.assertLess(first_gripper, first_arm)       # no gripper current while the shoulder works
+        last_gripper = max(i for i, (_, t) in enumerate(self.arm.log) if 10 in t)
+        self.assertLess(last_gripper, first_arm)
+        self.assertEqual(self.arm.pos[10], geo.GRIPPER_OPEN)
+
+    def test_an_open_gripper_is_not_opened_again(self):
+        w = self.make()
+        self.arm.pos[10] = geo.GRIPPER_OPEN + 5.0       # reads a few steps off its command
+        w.mover.start()
+        w.open_gripper()
+        self.assertFalse(self.arm.log)
+
+    def test_settling_looks_once_if_the_arm_is_there(self):
+        w = self.make()
+        self.arm.pos.update({i + 1: float(v) for i, v in enumerate(IMAGING)})
+        w.mover.start()
+        reads = []
+        original = self.arm.query_servo_positions
+        self.arm.query_servo_positions = lambda ids, callback: (reads.append(ids), original(ids, callback))
+        started = time.monotonic()
+        w.mover.settle()
+        self.assertEqual(len(reads), 1)
+        self.assertLess(time.monotonic() - started, 0.4)
+
+    def test_settling_corrects_the_sagging(self):
+        w = self.make()
+        w.mover.start()
+        w.mover.move((521, 361, 330, 72, 515))     # the fake arm sags by a few steps
+        w.mover.settle()
+        self.assertLess(max(abs(self.arm.pos[i + 1] - (521, 361, 330, 72, 515)[i]) for i in range(5)), 2)
+        self.assertGreater(abs(w.mover.sag).max(), 1)
+
+    def test_closing_fast_before_the_object(self):
+        def closing_reads(expected):
+            w = self.make(object_width=29)
+            w.mover.start()
+            w.mover.move_gripper(geo.GRIPPER_OPEN)
+            reads = []
+            original = self.arm.query_servo_positions
+            self.arm.query_servo_positions = lambda ids, callback: (reads.append(ids), original(ids, callback))
+            at, command = w.mover.close_gripper(geo.GRIPPER_CLOSED, expected)
+            return len(reads), at
+        slow, at_slow = closing_reads(None)
+        fast, at_fast = closing_reads(geo.opening_to_pulse(29))
+        self.assertLess(fast, slow)
+        self.assertEqual(at_fast, at_slow)      # the object stops the fingers at the same place
+
+    def test_timing_of_a_grip(self):
+        w = self.make(object_width=29)
+        self.do(w, w.grip)
+        text = w.timing_text.object
+        for part in ('servo read', 'settling', 'closing', 'arm moves'):
+            self.assertIn(part, text)
 
     def test_nothing_gripped(self):
         w = self.make()
@@ -257,9 +339,20 @@ class Execution(unittest.TestCase):
             self.assertIn(f'Put down at {angle}°', self.do(w, w.put_down))
             q = w.mover.arm
             closing = geo.gripper_pose(q)[:3, 1]
-            self.assertAlmostEqual(math.degrees(math.atan2(closing[1], closing[0])) % 180, angle, delta=1.5)
+            off = (math.degrees(math.atan2(closing[1], closing[0])) - angle + 90) % 180 - 90     # 179.999 is 0
+            self.assertLess(abs(off), 1.5)
             np.testing.assert_allclose(geo.tip_position(w.plans[0].path[1], 29)[:2],
                                        geo.tip_position(np.linspace(*w.plans[0].path, 2)[1], 29)[:2], atol=0.1)
+
+    def test_put_down_turns_the_wrist_the_short_way(self):
+        # gripped closing nearly forward / back, put down 20 or 30 degrees further: not half a turn the other way
+        for grip_deg, put_deg in ((10, 170), (170, 10), (80, 100), (100, 80)):
+            w = self.make(grip=grip_at(210, 10, 29, 29, closing_deg=grip_deg), object_width=29)
+            self.assertIn('Holding', self.do(w, w.grip))
+            before = w.mover.arm[4]
+            w.put_angle.value = put_deg
+            self.assertIn(f'Put down at {put_deg}', self.do(w, w.put_down))
+            self.assertLess(abs(w.mover.arm[4] - before), 40 / geo.DEG_PER_PULSE, (grip_deg, put_deg))
 
     def test_put_down_turned_refused_near_the_robot(self):
         w = self.make(object_width=29)          # 190 mm in front: the rear finger would touch the robot at 0°
@@ -294,12 +387,41 @@ class Execution(unittest.TestCase):
         self.assertIn('driven', self.do(w, w.grip))
         self.assertFalse(self.arm.log)
 
-    def test_speed_limit(self):
+    def steps(self):
+        arm = [t for _, t in self.arm.log if 1 in t]
+        return [max(abs(a[i] - b[i]) for i in range(1, 6)) for a, b in zip(arm, arm[1:])]
+
+    def test_arm_moves_smoothly(self):
         w = self.make(object_width=29)
         self.do(w, w.grip)
+        steps = self.steps()
+        limits = gw.ArmMover.FREE
+        # largest step of one command: cruise speed (plus the sagging corrections and the bit of the fake servos)
+        self.assertLess(max(steps), limits.v_max * gw.ArmMover.PERIOD + 6)
+        # no sudden change from one step to the next
+        self.assertLess(max(abs(a - b) for a, b in zip(steps, steps[1:])), limits.a_max * gw.ArmMover.PERIOD ** 2 * 3 + 3)
+
+    def test_long_move_to_above_the_object_is_not_sudden(self):
+        w = self.make()
+        self.do(w, w.go_above)
+        steps = self.steps()
+        self.assertLess(max(steps), gw.ArmMover.FREE.v_max * gw.ArmMover.PERIOD + 3)
+        self.assertLess(steps[-1], 4)           # arrives slowly
+
+    def test_grip_does_not_stop_above_the_object(self):
+        w = self.make(object_width=29)
+        above, grip = w.plans[0].path
+        self.do(w, w.grip)
         arm = [t for _, t in self.arm.log if 1 in t]
-        jumps = [max(abs(a[i] - b[i]) for i in range(1, 6)) for a, b in zip(arm, arm[1:])]
-        self.assertLess(max(jumps), 60)   # servo steps in 0.1 s
+        low = next(i for i, t in enumerate(arm) if abs(t[2] - grip[1]) < 30 and abs(t[4] - grip[3]) < 30)
+        near = [t for t in arm[:low] if max(abs(t[i + 1] - above[i]) for i in range(5)) < 4]
+        self.assertLessEqual(len(near), 2)       # passes by the pose above the object, does not rest there
+
+    def test_grip_settles_once_on_the_way_down(self):
+        w = self.make(object_width=29)
+        w.mover.timing.reset()
+        self.do(w, w.grip)
+        self.assertEqual(w.mover.timing.stats['settling'][0], 1)
 
 
 if __name__ == '__main__':

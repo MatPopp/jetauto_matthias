@@ -68,17 +68,22 @@ you opened the panel through another interface than the default network, set it 
 ### Grip suggestions
 
 The third camera pane shows where objects could be gripped (`scripts/grip_suggestion_node.py`, started and stopped by the
-panel server as a process of its own). The picture itself only looks at the images and **does not move the robot**. A new picture takes
-2 - 3 seconds, so let the arm stand still. The rules are in [grip_conditions.md](grip_conditions.md).
+panel server as a process of its own). The picture itself only looks at the images and **does not move the robot**.
+The calculation (`scripts/grip_suggestion_fast.py`) takes about 0.2 s per image, in 6 worker processes of its own that
+the node starts. "Find grips" takes an image of its own, about 0.4 s in all. The rules are in
+[grip_conditions.md](feature_definitions/grip_conditions.md); `scripts/grip_suggestion.py` is the slower reference
+(1.3 s), `--ros-args -p fast:=false` makes the node use it. Let the arm stand still while the image is taken.
 
 - rectangles: the two fingers seen from above, completely open, with the rank and the grip width
 - green: good, yellow: doubtful, red: not grippable
 - white: outline of the object, magenta cross: estimated center of gravity
 
-On a saved scene (`rgb.png`, `depth.png`, `camera_info.json`), this prints all grips and writes `grips.png`:
+On a saved scene (`rgb.png`, `depth.png`, `camera_info.json`), this prints all grips and writes `grips.png`
+(`grip_suggestion_fast.py` also prints its time and writes `grips_fast.png`):
 
 ```
 cd ~/jetauto_matthias/scripts
+../.venv/bin/python grip_suggestion_fast.py ../data/example_scene
 ../.venv/bin/python grip_suggestion.py ../data/example_scene
 ```
 
@@ -98,6 +103,11 @@ image is taken at the imaging position and everything after that is calculated f
    If it is not centered, correct with "forward", "back", "left", "right", "up", "down" (2 mm each, seen from the robot).
    The correction is saved and used for all later grips.
 4. "Grip": opens completely, goes down, closes, lifts and reports whether something is between the fingers.
+   The arm moves in one smooth motion from where it is, past the position above the object, down to the object, with
+   limited acceleration and a slow last part (`scripts/arm_profile.py`), because the shoulder servo stalls when it is
+   braked hard at low height. The gripper opens while the arm stands still ("Find grips" already does it during the
+   image). The timing line under the status shows where the time went. `scripts/arm_trace.py` measures on the real arm
+   how well the servos follow a move (**moves the arm**).
    The fingertips swing about 2 cm forward while closing, so they only reach their final depth when closed.
 5. "Put down": puts the object back at the same place, seen from the robot, and opens completely.
    With a value in "Put down at angle", the gripper is turned before going down, to put objects down in one direction.
@@ -119,7 +129,7 @@ highest one.
 - `scripts/`: everything for this robot (ROS nodes, widgets, gripping), started from there
 - `feature_definitions/`: what is planned, in steps that can be checked by hand ([index](feature_definitions/README.md))
 - `panels/`: reusable Panel components without robot logic: `joystick_panel.py` (joystick), `html_camera_stream.py`
-  (stream of a web video server), `camera_crosshair.py` (video pane with a crosshair, set by click or from Python). In `scripts/`, `click_target.py` and `click_target_widget.py` turn a click in the RGB pane into a position in robot coordinates; `object_tracker.py` and `object_follower.py` then follow that object in the image and in the odom frame; `arm_looker.py` lets the arm keep the camera on it ("Look Here"); `approach.py` and `approach_driver.py` drive the robot to it ("Move Here"); `grip_object.py` then finds the grips and grips it ("Grip Object").
+  (stream of a web video server), `camera_crosshair.py` (video pane with a crosshair, set by click or from Python). In `scripts/`, `click_target.py` and `click_target_widget.py` turn a click in the RGB pane into a position in robot coordinates; `object_tracker.py` and `object_follower.py` then follow that object in the image and in the odom frame; `arm_looker.py` lets the arm keep the camera on it ("Look Here"); `approach.py` and `approach_driver.py` drive the robot to it ("Move Here"); `grip_object.py` then finds the grips and grips it ("Grip Object"). `approach_record.py FOLDER` records such a drive (commands, odometry, gyro, servos, camera; it only listens).
   Each runs alone as a demo: `../.venv/bin/python ../panels/joystick_panel.py`
 
 ### Single widgets
