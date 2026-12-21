@@ -5,3 +5,5 @@ __pycache__/
 .vscode/
 *.log
 *.egg-info/
+data/robot_model/
+node_modules/

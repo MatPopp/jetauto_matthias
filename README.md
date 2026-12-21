@@ -135,6 +135,28 @@ The calculation is in `src/jetauto_panel/grip/plan.py` (way of the gripper) and 
 gripper, from the URDF). Not considered: other objects beside the way of the gripper, except that it passes above the
 highest one.
 
+### Navigation page
+
+`http://<robot-ip>:22222/navigation` shows a 2D map with the robot and the lidar points, next to the camera picture and the
+same joysticks as on the main page.
+
+- "2D mapping" builds the map with the lidar (slam_toolbox), "3D mapping" with camera and lidar (RTAB-Map). For 3D **the arm
+  moves** to a pose that looks straight ahead and is locked there until "Stop mapping". The panel asks before.
+- "Save as" writes `NAME.pgm` and `NAME.yaml` to `~/ros2_ws/src/slam/maps`, after a 3D mapping also the database to
+  `~/.ros/rtabmap_maps/NAME.db`. Existing maps are never overwritten. A map that is not saved is lost when the panel ends.
+- RTAB-Map deletes its last database `~/.ros/rtabmap.db` at every start. The panel copies it to `~/.ros/rtabmap_backups` before,
+  delete old copies there by hand (often around 100 MB each).
+- The grip suggestions pause during a mapping. The output of the mapping programs is in `/tmp/jetauto_mapping.log`.
+
+- The tab "3D view" shows the robot's own model at its place, with the arm and the gripper. Mouse: left = turn, right = move,
+  wheel = zoom. Touch: one finger = turn, two = move and zoom. The arm is drawn where it was *sent*, not where it was
+  measured: the model shows neither the way there nor a blocked servo. The wheels do not turn.
+- The model is made from the vendor's files at the first start (about 10 s) and kept in `data/robot_model/` (not in git).
+
+Do not use the vendor's `slam.launch.py` or `rtabmap_slam.launch.py` besides the panel: they would start the motor, camera
+and lidar drivers a second time.
+Plan and state: [navigation_panel.md](feature_definitions/navigation_panel.md)
+
 ### Folders
 
 - `src/jetauto_panel/`: the package
@@ -142,12 +164,16 @@ highest one.
   - `panels/`: reusable Panel components without ROS or robot logic: `joystick.py`, `camera_stream.py` (stream of a web
     video server), `camera_crosshair.py` (video pane with a crosshair, set by click or from Python).
     Each runs alone as a demo: `.venv/bin/python -m jetauto_panel.panels.joystick`
-  - `robot/`: start of the ROS 2 services, camera topics, colored depth image, lidar widget
+    `world_view/` is the 3D view (three.js). After a change in `world_view/js/src`: `cd` to `world_view/js`, then
+    `npm ci && npm run build`. The built file `js/dist/world_view.mjs` belongs into git, the robot needs no Node.
+  - `robot/`: start of the ROS 2 services, camera topics, colored depth image, lidar widget,
+    `robot_model.py` makes the 3D model for the browser
   - `arm/`: geometry and smooth motion of the arm (`mover.py`), joints widget, `looker.py` keeps the camera on an object ("Look Here")
   - `drive/`: chassis joysticks, `approach.py` and `approach_driver.py` drive the robot to an object ("Move Here")
   - `tracking/`: `click_target*.py` turn a click in the RGB pane into a position in robot coordinates,
     `object_tracker.py` and `object_follower.py` follow that object in the image and in the odom frame
   - `grip/`: grip suggestions and gripping, `grip_object.py` finds the grips of the clicked object and grips it ("Grip Object")
+  - `navigation/`: the maps and the 3D view of the navigation page
 - `tools/`: measurements on the real robot. `approach_record.py FOLDER` records a drive (commands, odometry, gyro, servos,
   camera; it only listens). `arm_trace.py` **moves the arm**.
 - `tests/`: automated tests with a simulated robot
@@ -163,6 +189,8 @@ Each widget also runs on its own, instead of the whole panel:
 |---|---|---|
 | `jetauto_panel.arm.joints_widget` | arm: servo sliders 1-5, grip, y / z / alpha / phi with joysticks | 22222 |
 | `jetauto_panel.drive.drive_widget` | chassis joysticks, publishes `/controller/cmd_vel` | 22221 |
+| `jetauto_panel.navigation.map_widget` | only the 2D map | 22221 |
+| `jetauto_panel.panels.world_view.world_view` | demo of the 3D view, without robot | 22223 |
 | `jetauto_panel.robot.lidar_widget` | lidar scan from `/scan` | 22221 |
 
 Do not start a standalone widget and the panel server at the same time: they use the same ports, and

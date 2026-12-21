@@ -1,0 +1,89 @@
+"""ROS side of the maps: the newest map, the lidar scan and where the robot is. Only listens, it moves nothing.
+
+While a mapping program runs (slam_toolbox or RTAB-Map), everything is shown in the frame `map`. Without one the
+transform map -> odom is missing or old, then the frame is `odom`: where the robot thinks it is since it was started.
+"""
+import threading
+import time
+
+from nav_msgs.msg import OccupancyGrid
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy, qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
+from tf2_ros import Buffer, TransformException, TransformListener
+
+from jetauto_panel.navigation import conversions as conv
+
+MAP, ODOM, BASE = 'map', 'odom', 'base_footprint'
+
+
+class MapSource(Node):
+    MAX_AGE = 2.0              # s, an older transform or scan does not count: its sender has ended
+
+    def __init__(self):
+        super().__init__('map_source')
+        self.lock = threading.Lock()
+        self.map_msg, self.map_number = None, 0
+        self._image, self._image_number = None, 0
+        self.scan, self.scan_time = None, 0.0
+        self.tf = Buffer(cache_time=Duration(seconds=10.0))
+        self.listener = TransformListener(self.tf, self, spin_thread=False)
+        # transient local: also get a map that was sent before this node started
+        self.create_subscription(OccupancyGrid, '/map', self.on_map, QoSProfile(
+            depth=1, reliability=QoSReliabilityPolicy.RELIABLE, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+
+    def on_map(self, msg):
+        with self.lock:
+            self.map_msg, self.map_number = msg, self.map_number + 1
+
+    def on_scan(self, msg):
+        self.scan, self.scan_time = msg, time.monotonic()
+
+    def forget_map(self):
+        """A new mapping starts: the old map is not shown any more."""
+        with self.lock:
+            self.map_msg, self.map_number = None, self.map_number + 1
+
+    def has_scan(self):
+        return self.scan is not None and time.monotonic() - self.scan_time <= self.MAX_AGE
+
+    def map_image(self):
+        """(number, MapImage or None). The number changes with every new map."""
+        with self.lock:
+            if self._image_number != self.map_number:
+                self._image = None if self.map_msg is None else conv.grid_image(self.map_msg)
+                self._image_number = self.map_number
+            return self._image_number, self._image
+
+    def lookup(self, target, source, stamp=None):
+        """Pose of `source` in `target` as a 4 x 4 matrix, None if unknown or too old."""
+        try:
+            t = self.tf.lookup_transform(target, source, stamp or Time())
+        except TransformException:
+            return None
+        sent = Time.from_msg(t.header.stamp)
+        if sent.nanoseconds and (self.get_clock().now() - sent).nanoseconds > self.MAX_AGE * 1e9:
+            return None                        # (0 = never changes)
+        return conv.pose_matrix(t.transform.translation, t.transform.rotation)
+
+    def frame(self):
+        """The frame to show: MAP while a mapping program runs, else ODOM."""
+        return ODOM if self.lookup(MAP, ODOM) is None else MAP
+
+    def robot(self, frame):
+        return self.lookup(frame, BASE)
+
+    def scan_in(self, frame):
+        """Lidar points (n x 2) seen from above in the frame, None if there is no current scan."""
+        scan = self.scan
+        if not self.has_scan():
+            return None
+        lidar = scan.header.frame_id
+        # where the lidar was at the time of the scan; if that is not known yet, where it is now
+        pose = self.lookup(frame, lidar, Time.from_msg(scan.header.stamp))
+        if pose is None:
+            pose = self.lookup(frame, lidar)
+        return None if pose is None else conv.place(conv.scan_points(scan), pose)

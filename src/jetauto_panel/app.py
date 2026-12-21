@@ -20,15 +20,28 @@ from jetauto_panel.arm.looker import ArmLooker
 from jetauto_panel.drive.approach_driver import ApproachDriver
 from jetauto_panel.grip.grip_object import GripObject
 from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
+from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
+from jetauto_panel.navigation.map_files import MapFiles, Refused
+from jetauto_panel.navigation.map_source import MapSource
+from jetauto_panel.navigation.mapping_services import IDLE, Mapping
+from jetauto_panel.navigation.mapping_widget import MappingWidget
+from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
+from jetauto_panel.robot import robot_model
+from jetauto_panel.navigation.map_widget import MapWidget
 # from lidar_widget import ScanNode, LidarWidget
 from jetauto_panel.panels.camera_stream import HtmlCameraPanel, robot_host, stream_url
 from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS, GRIP_TOPIC
 from jetauto_panel.robot.depth_colorizer import DepthColorizer
 
 
+# Servos 1 - 5: the camera looks straight ahead (the vendor's action "horizontal", used for its 3D mapping, too)
+MAPPING_POSE = (500, 750, 0, 375, 500)
+
+
 class RobotApp:
     def __init__(self, port=22222):
         self.port = port
+        self.closing = False
 
         rclpy.init()
         # One executor for all nodes. MultiThreadedExecutor is required so the async
@@ -40,15 +53,12 @@ class RobotApp:
         self.executor.add_node(self.arm_node)
         self.executor.add_node(self.drive_node)
         self.executor.add_node(self.depth_node)
+        self.map_source = MapSource()  # map, lidar and robot position for the navigation page
+        self.executor.add_node(self.map_source)
 
         self.build_panel()
 
-        # Grip suggestions need more than a second of calculation per image. They run in a process
-        # of their own (not stopped by Ctrl+C in this terminal, shutdown() does that).
-        self.grip_process = subprocess.Popen(
-            [sys.executable, '-m', 'jetauto_panel.grip.suggestion_node',
-             '--no-service-check'],  # already done for the panel
-            start_new_session=True)
+        self.start_grip_suggestions()
 
         try:
             self.executor.spin()
@@ -56,6 +66,29 @@ class RobotApp:
             pass
         finally:
             self.shutdown()
+
+    def start_grip_suggestions(self):
+        # They need a lot of calculation, so they run in a process of their own (not stopped by Ctrl+C in this
+        # terminal, shutdown() does that). While a mapping runs they are stopped, it needs the computer's power.
+        if self.closing:
+            return
+        self.grip_process = subprocess.Popen(
+            [sys.executable, '-m', 'jetauto_panel.grip.suggestion_node',
+             '--no-service-check'],  # already done for the panel
+            start_new_session=True)
+
+    def stop_grip_suggestions(self):
+        self.grip_process.send_signal(signal.SIGINT)
+        try:
+            self.grip_process.wait(timeout=8.0)
+        except subprocess.TimeoutExpired:
+            self.grip_process.kill()
+
+    def take_arm_for_mapping(self):
+        try:
+            return self.grip_widget.park(MAPPING_POSE, '3D mapping')
+        except (MotionError, ArmRefused) as e:
+            raise Refused(str(e))
 
     def build_panel(self):
         # The widgets publish and read from threads of their own, so they are created
@@ -106,28 +139,48 @@ class RobotApp:
 
         self.col = pn.Column(self.app_functions_row, self.operator_row)
 
-        self.app = pn.serve(self.col, threaded=True, port=self.port,
+        self.robot_model = RobotModel(self.map_source)
+        robot_model.FOLDER.mkdir(parents=True, exist_ok=True)
+        self.mapping = Mapping(self.map_source, MapFiles(), take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
+                               before=self.stop_grip_suggestions, after=self.start_grip_suggestions)
+
+        self.app = pn.serve({'/': self.col, 'navigation': self.navigation_page},
+                            static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
                             allow_websocket_origin=["*"], show=False)
+
+    def navigation_page(self):
+        """http://<robot>:22222/navigation, called for every browser page that is opened.
+
+        The joysticks are the same objects as on the main page, so there is still only one sender of drive commands.
+        """
+        stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)
+        stop_button.on_click(lambda event: (self.grip_widget.stop(), self.click_target_widget.stop_all()))
+        camera = HtmlCameraPanel(robot_host(), "8080", RGB_TOPIC).panel()
+        views = pn.Tabs(('2D map', MapWidget(self.map_source).start().panel()))
+        views.append(('3D view', WorldWidget(self.robot_model, shown=lambda: views.active == 1).start().panel()))
+        maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), views)
+        return pn.Row(maps, pn.Column(camera, stop_button, self.drive_widget.panel()))
 
     def stop_app_callback(self, event):
         print("stop app")
         self.executor.shutdown()  # ends executor.spin() in __init__, which then cleans up
 
     def shutdown(self):
+        self.closing = True
         # Let the drive loop send its final zero command while the node still exists
         self.drive_widget._stop_event.set()
         self.drive_widget.periodic_thread.join(timeout=1.0)
         self.joints_widget._stop_event.set()
         self.grip_widget.stop()
+        if self.mapping.state != IDLE:
+            print('Stopping the mapping. For a large 3D map this can take up to a minute ...', flush=True)
+        self.mapping.stop(wait=True)
         self.app.stop()
-        self.grip_process.send_signal(signal.SIGINT)
-        try:
-            self.grip_process.wait(timeout=8.0)
-        except subprocess.TimeoutExpired:
-            self.grip_process.kill()
+        self.stop_grip_suggestions()
         self.arm_node.destroy_node()
         self.drive_node.destroy_node()
         self.depth_node.destroy_node()
+        self.map_source.destroy_node()
         rclpy.try_shutdown()
 
 

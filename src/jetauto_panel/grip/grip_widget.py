@@ -122,11 +122,11 @@ class GripWidget:
             hook()
 
     def run(self, name, action):
-        """Runs a button's action in a thread of its own. Only one at a time."""
+        """Runs a button's action in a thread of its own. Only one at a time: False if the arm is busy."""
         for hook in self.stop_hooks:
             hook()
         if not self.busy.acquire(blocking=False):
-            return
+            return False
 
         def work():
             self.mover.stop_event.clear()
@@ -153,6 +153,39 @@ class GripWidget:
                 finally:
                     self.busy.release()
         threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def park(self, pose, reason):
+        """Moves the arm to the pose and keeps it there: nobody else can move it until the returned function is called.
+
+        Waits until the arm is there. Raises Refused if the arm is busy, MotionError if it does not get there.
+        """
+        arrived, release, problem = threading.Event(), threading.Event(), []
+
+        def action():
+            try:
+                self.hovering = None
+                self.say(f'{reason}: moving the arm ...')
+                self.mover.start()
+                self.travel(pose, geo.pulse_to_opening(self.mover.gripper), exact=False)
+                self.say(f'{reason}: the arm is kept still.')
+            except Stopped:
+                problem.append('stopped while the arm was moving')
+                raise
+            except Exception as e:
+                problem.append(str(e))
+                raise
+            finally:
+                arrived.set()
+            release.wait()
+            self.say(f'{reason}: ended, the arm can be used again.')
+
+        if not self.run(reason, action):
+            raise Refused('The arm is busy')
+        arrived.wait()
+        if problem:
+            raise MotionError(problem[0])
+        return release.set
 
     # ---------------------------------------------------------------- actions
 
