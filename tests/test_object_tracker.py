@@ -6,7 +6,7 @@ import unittest
 import cv2
 import numpy as np
 
-from test_click_target import IMAGING, K, H, W, pixel_of
+from helpers import H, IMAGING, K, W
 from jetauto_panel.tracking import click_target
 from jetauto_panel.tracking import object_tracker as ot
 

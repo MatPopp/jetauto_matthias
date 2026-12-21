@@ -6,14 +6,12 @@ import json
 import math
 import os
 import tempfile
-import threading
 import time
-import types
 import unittest
 
 import numpy as np
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+from helpers import FakeArm, FakeJoints, IMAGING, grip_at
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.grip.plan import plan_grip, safe_way, to_base
 
@@ -22,18 +20,7 @@ try:
 except ImportError:
     gw = None
 
-IMAGING = (521, 361, 310, 72, 515)
-
-
-def grip_at(x, y, height, width, closing_deg=90.0, rating='good', drop=None):
-    """Grip of an object of this height on the floor at x, y (base_link)."""
-    pose = geo.camera_pose(IMAGING)
-    point = pose[:3, :3].T @ (np.array([x, y, geo.FLOOR_Z + height]) - pose[:3, 3])
-    a = math.radians(closing_deg)
-    direction = pose[:3, :3].T @ np.array([math.cos(a), math.sin(a), 0])
-    return {'object_index': 0, 'center': [320, 200], 'angle': math.degrees(math.atan2(direction[1], direction[0])),
-            'width': width, 'depth': point[2], 'drop': height if drop is None else drop, 'point': point.tolist(),
-            'score': 0.9, 'scores': {}, 'rating': rating, 'problems': []}
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
 
 class Geometry(unittest.TestCase):
@@ -137,58 +124,6 @@ class Planning(unittest.TestCase):
         np.testing.assert_allclose(way[-1], IMAGING)
         first = geo.tip_position(plan.path[-1] + (way[0] - plan.path[-1]) * 0.3, 4)
         self.assertLess(np.abs(first[:2] - (190, 10)).max(), 10)
-
-
-class FakeArm:
-    """Servos that sag a little, with an object between the fingers or an obstacle below them."""
-    cb_group = None
-
-    def __init__(self, start=IMAGING, object_width=None, blocked_below=None):
-        self.pos = {**dict(zip(range(1, 6), map(float, start))), 10: 325.0}
-        self.object_width, self.blocked_below = object_width, blocked_below
-        self.log = []
-
-    def send_servos(self, duration, targets):
-        targets = dict(targets)
-        self.log.append((time.monotonic(), targets))
-        if 10 in targets:
-            pulse = targets[10]
-            if self.object_width is not None:
-                pulse = min(pulse, geo.opening_to_pulse(self.object_width))
-            self.pos[10] = pulse
-        if 1 in targets:
-            sag = {1: 0, 2: -3, 3: -6, 4: 4, 5: 0}
-            new = {i: targets[i] + sag[i] for i in range(1, 6)}
-            if self.blocked_below is None or \
-                    geo.tip_position([new[i] for i in range(1, 6)], 20)[2] > self.blocked_below:
-                self.pos.update(new)
-
-    def query_servo_positions(self, ids, callback):
-        reply = types.SimpleNamespace(success=True, state=[
-            types.SimpleNamespace(position=[int(round(self.pos[i]))]) for i in ids])
-        threading.Thread(target=callback, args=(types.SimpleNamespace(result=lambda: reply),)).start()
-
-    def tip(self, opening=20):
-        return geo.tip_position([self.pos[i] for i in range(1, 6)], opening)
-
-    def create_client(self, *args, **kwargs):
-        pass
-
-    create_subscription = create_client
-
-    def get_logger(self):
-        return types.SimpleNamespace(info=lambda text: None)
-
-
-class FakeJoints:
-    def __init__(self):
-        self.paused, self.shown = False, None
-
-    def pause(self):
-        self.paused = True
-
-    def resume(self, targets):
-        self.paused, self.shown = False, targets
 
 
 @unittest.skipIf(gw is None, 'ROS 2 is not sourced')

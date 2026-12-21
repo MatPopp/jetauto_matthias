@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 
-from test_click_target import IMAGING, K, H, W, pixel_of, render_depth
+from helpers import H, IMAGING, K, W, pixel_of, render_depth
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import click_target
 

@@ -5,41 +5,14 @@ import unittest
 import cv2
 import numpy as np
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+from helpers import H, IMAGING, K, W, pixel_of, render_depth
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking.click_target import DEPTH, FLOOR, NONE, describe, label, locate
 from jetauto_panel.grip.suggestion import load_scene
 
-IMAGING = (521, 361, 310, 72, 515)
 LOOKING_FORWARD = (500, 560, 300, 230, 515)        # servo 2 - 4 turned so that the camera looks ahead
-K = np.array([[418.2, 0, 316.0], [0, 418.9, 190.6], [0, 0, 1.0]])
-W, H = 640, 400
 
-
-def render_depth(pulses, objects=()):
-    """What the camera would see of a flat floor and boxes (x0, x1, y0, y1, height) in base_link, in mm."""
-    pose = geo.camera_pose(pulses)
-    u, v = np.meshgrid(np.arange(W), np.arange(H))
-    rays = pose[:3, :3] @ np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u, float)])\
-        .reshape(3, -1)
-    depth = np.zeros(H * W)
-    down = rays[2] < -1e-3
-    t = np.where(down, (geo.FLOOR_Z - pose[2, 3]) / np.where(down, rays[2], -1), 0)
-    depth[down] = t[down]                                     # rays[z camera] = 1, so t is the depth
-    for x0, x1, y0, y1, height in objects:
-        top = geo.FLOOR_Z + height
-        t = np.where(rays[2] < -1e-3, (top - pose[2, 3]) / np.where(rays[2] < -1e-3, rays[2], -1), 0)
-        x, y = pose[0, 3] + rays[0] * t, pose[1, 3] + rays[1] * t
-        hit = (rays[2] < -1e-3) & (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1) & (t > 0) & ((depth == 0) | (t < depth))
-        depth[hit] = t[hit]
-    depth[(depth > 2000) | (depth < 150)] = 0
-    return depth.reshape(H, W)
-
-
-def pixel_of(point, pulses):
-    pose = geo.camera_pose(pulses)
-    c = pose[:3, :3].T @ (np.asarray(point, float) - pose[:3, 3])
-    return K[0, 0] * c[0] / c[2] + K[0, 2], K[1, 1] * c[1] / c[2] + K[1, 2]
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
 
 class Locate(unittest.TestCase):

@@ -29,7 +29,7 @@ from jetauto_panel.grip.plan import plan_grip, safe_way
 from jetauto_panel.arm.profile import Limits, profile
 from jetauto_panel.arm.mover import ARM, ArmMover
 from jetauto_panel.arm.joints_widget import HiwonderArmNode
-from test_grip_execution import IMAGING, grip_at
+from helpers import IMAGING, grip_at
 
 SERVOS = (2, 3)
 

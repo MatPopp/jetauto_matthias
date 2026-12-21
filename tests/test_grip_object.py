@@ -13,8 +13,7 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import object_tracker as ot
-from test_click_target import K, pixel_of
-from test_grip_execution import FakeArm, FakeJoints, IMAGING, grip_at
+from helpers import FakeArm, FakeJoints, IMAGING, K, grip_at, pixel_of
 
 try:
     from jetauto_panel.grip import grip_widget as gw

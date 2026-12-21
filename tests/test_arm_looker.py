@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-from test_click_target import K
+from helpers import K
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import click_target
 from jetauto_panel.tracking import object_tracker as ot
