@@ -1,8 +1,6 @@
 """Move Here: the speeds (simulated robot, simulated lidar) and the driver (fake robot, fake lidar, real threads).
 Nothing real moves."""
 import math
-import os
-import sys
 import threading
 import time
 import types
@@ -10,11 +8,8 @@ import unittest
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
-import approach as ap
-import object_tracker as ot
+from jetauto_panel.drive import approach as ap
+from jetauto_panel.tracking import object_tracker as ot
 
 
 def to_base(point, pose):
@@ -265,7 +260,7 @@ class Speeds(unittest.TestCase):
 # --------------------------------------------------------------------------------------------------- the driver
 
 try:
-    import approach_driver
+    from jetauto_panel.drive import approach_driver
 except ImportError:
     approach_driver = None
 

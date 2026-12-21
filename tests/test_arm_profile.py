@@ -1,11 +1,8 @@
-import os
-import sys
 import unittest
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
-from arm_profile import Limits, deviation, duration, profile
+from jetauto_panel.arm.profile import Limits, deviation, duration, profile
 
 A = np.array([521, 361, 310, 72, 515.])
 B = np.array([522, 238, 302, 209, 520.])

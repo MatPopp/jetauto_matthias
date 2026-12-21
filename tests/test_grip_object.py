@@ -2,7 +2,6 @@
 Nothing real moves."""
 import json
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -12,17 +11,14 @@ import unittest
 import cv2
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
-import arm_geometry as geo
-import object_tracker as ot
+from jetauto_panel.arm import geometry as geo
+from jetauto_panel.tracking import object_tracker as ot
 from test_click_target import K, pixel_of
 from test_grip_execution import FakeArm, FakeJoints, IMAGING, grip_at
 
 try:
-    import grip_widget as gw
-    import grip_object as go
+    from jetauto_panel.grip import grip_widget as gw
+    from jetauto_panel.grip import grip_object as go
 except ImportError:
     gw = go = None
 
@@ -54,7 +50,7 @@ class Nearest(unittest.TestCase):
 
 
 class FakeCapture:
-    """The service of grip_suggestion_node.py"""
+    """The service of grip/suggestion_node.py"""
     def __init__(self, scene):
         self.scene = scene
 
@@ -176,7 +172,7 @@ class Chain(unittest.TestCase):
 
     def test_an_old_grip_suggestion_without_object_image(self):
         text = self.make((190, 10, geo.FLOOR_Z + 29), labels=False)
-        self.assertIn('grip_suggestion_node.py', text)
+        self.assertIn('grip/suggestion_node.py', text)
         self.assertIsNone(self.w.held)
 
     def test_refuses_to_start_while_the_arm_is_busy(self):

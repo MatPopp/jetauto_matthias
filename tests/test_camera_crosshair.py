@@ -1,12 +1,9 @@
 """The Python side of panels/camera_crosshair.py. The part in the browser is checked by hand, see
 feature_definitions/click_to_grip.md, step 1."""
 import json
-import os
-import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from panels.camera_crosshair import CameraCrosshair
+from jetauto_panel.panels.camera_crosshair import CameraCrosshair
 
 
 class Crosshair(unittest.TestCase):
@@ -47,7 +44,7 @@ class Crosshair(unittest.TestCase):
         self.assertEqual((one.actions, other.actions), (['A'], ['B', 'C']))
         one.actions = ['X', 'Y', 'Z']                 # can be changed at any time
         self.assertEqual((one.actions, other.actions), (['X', 'Y', 'Z'], ['B', 'C']))
-        from panels.camera_crosshair import demo
+        from jetauto_panel.panels.camera_crosshair import demo
         self.assertEqual(demo('http://localhost/x.jpg', ['Look', 'Photo'])[0].actions, ['Look', 'Photo'])
         self.assertEqual(demo('http://localhost/x.jpg')[0].actions, ['Look Here', 'Move Here', 'Grip Object'])
 

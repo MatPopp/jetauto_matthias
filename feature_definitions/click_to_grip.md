@@ -30,11 +30,11 @@ Each step builds on the previous ones.
 - [x] accepted
 
 What (`panels/`, no robot logic):
-- a new component based on `JSComponent` (like `panels/joystick_panel.py`) that shows the web video server stream
+- a new component based on `JSComponent` (like `src/jetauto_panel/panels/joystick.py`) that shows the web video server stream
 - a left click / tap sets a crosshair there; Python gets the position in image pixels of the stream (not screen pixels)
 - Python can set, move and remove the crosshair (position, color, label)
 
-You check: run the demo (`../.venv/bin/python ../panels/camera_crosshair.py /depth_cam/rgb0/image_raw`, then open
+You check: run the demo (`.venv/bin/python -m jetauto_panel.panels.camera_crosshair /depth_cam/rgb0/image_raw`, then open
 `http://<robot-ip>:22223`; or give any image URL instead of the topic).
 - Click: the crosshair is exactly there and the pixel position is shown.
 - Enter a position in the demo's fields: the crosshair jumps there at once.
@@ -52,7 +52,7 @@ What:
 - the items are not fixed in the component: whoever uses the pane gives its own list (`actions`) and can change it at any
   time; "Look Here", "Move Here" and "Grip Object" are only what the demo and later the robot panel pass
 
-You check: in the demo (`../.venv/bin/python ../panels/camera_crosshair.py /depth_cam/rgb0/image_raw`, optionally followed
+You check: in the demo (`.venv/bin/python -m jetauto_panel.panels.camera_crosshair /depth_cam/rgb0/image_raw`, optionally followed
 by your own menu item names), on the PC (mouse) and on a phone or tablet (touch).
 - The menu opens at the spot.
 - The chosen action and position are shown.
@@ -74,8 +74,8 @@ You check: put an object at a distance you measure with a ruler (e.g. 50 cm in f
 it in any arm pose and click it. The shown values agree within about 2 cm.
 
 Notes: keep the arm still while clicking (a warning appears if it moved). Depth older than 1 s or missing gives a
-"GUESS" (orange crosshair); depth is green. Height above the floor comes only from depth. Code: `scripts/click_target.py`
-(geometry), `scripts/click_target_widget.py` (pane). First read-only check on the robot: floor points came out 8 to 29 mm
+"GUESS" (orange crosshair); depth is green. Height above the floor comes only from depth. Code: `src/jetauto_panel/tracking/click_target.py`
+(geometry), `src/jetauto_panel/tracking/click_target_widget.py` (pane). First read-only check on the robot: floor points came out 8 to 29 mm
 too high, so expect an offset of about 1 to 3 cm from arm inaccuracy; this is what your ruler check should measure.
 Your check: fine; the floor at 2 m distance read about 50 mm too high (servo accuracy, to be improved later).
 
@@ -98,7 +98,7 @@ You check: click an object, then drive and move the arm with the joysticks.
 Notes: after each click the status line under the picture says "seen (match 0.xx)" or "lost for N s, position from
 odometry". Colors: seen = green (position from depth) or orange (guess); lost = blue with the label "lost". If the
 place from odometry is outside the image, the crosshair disappears and the status says so. A new click follows the new
-object. Code: `scripts/object_tracker.py` (matching, odom frame), `scripts/object_follower.py` (ROS inputs: image,
+object. Code: `src/jetauto_panel/tracking/object_tracker.py` (matching, odom frame), `src/jetauto_panel/tracking/object_follower.py` (ROS inputs: image,
 `/odom`, servo states topic). Read-only check on the robot (standing still): about 9 reports per second (the camera
 sends 10), 3 ms per image, the crosshair did not move by a pixel. Limits: objects must lie still; plain, textureless
 objects match worse; strong turning blurs the image (then odometry shows the place); the arm angles come from the servo
@@ -112,7 +112,7 @@ What:
 - the arm aims the camera at the target by itself (servo 1 turns along, servos 2-4 tilt), smoothly, while the user
   drives with the joystick
 - its pose changes with the distance and is the imaging position when the target is about 20 cm in front of the robot
-  (new in `arm_geometry.py`: arm pose for a wanted viewing direction)
+  (new in `arm/geometry.py`: arm pose for a wanted viewing direction)
 - switched on by the menu action "Look Here" (the robot itself stays where it is; later "Move Here" and "Grip Object"
   use the same function), off by STOP or any arm joystick input
 
@@ -132,7 +132,7 @@ followed without overshoot (tested with a servo that lags) and starts softly; se
 takes the one nearest to the imaging position (`arm_geometry.look_at()`), so it is exactly the imaging position when
 the object lies where that looks (about 22 cm ahead); farther away the camera tilts up and rises a bit (up to about
 12 cm at 1.5 m). If the object cannot be centred (behind the robot, too close) or the arm would touch the floor or the
-robot, it says so and holds. Code: `scripts/arm_looker.py`. Checked with the real camera, odometry and servo readings
+robot, it says so and holds. Code: `src/jetauto_panel/arm/looker.py`. Checked with the real camera, odometry and servo readings
 with the commands only recorded (the arm was not moved): the goal was reached in about 1 s without a step above
 33 servo steps per 0.1 s.
 
@@ -172,7 +172,7 @@ nearer than the goal it says so. It does not start for an object further than 3 
 control loop hangs for 0.25 s, zero speeds are sent. Known limits: the chassis keeps its last speed command, so if
 the whole panel program dies while driving, the robot keeps going until another command arrives (press STOP /
 stop the robot by hand); the lidar sees only what reaches its height (about 13 cm), no low things and nothing behind.
-Code: `scripts/approach.py` (speeds, simulated in `tests/test_approach.py`), `scripts/approach_driver.py`. Live check
+Code: `src/jetauto_panel/drive/approach.py` (speeds, simulated in `tests/test_approach.py`), `src/jetauto_panel/drive/approach_driver.py`. Live check
 with real camera, odometry, lidar and servo readings, drive and servo commands only recorded: commands at 20 per
 second, smooth ramp, final zero; the robot was not moved.
 
@@ -181,8 +181,8 @@ second, smooth ramp, final zero; the robot was not moved.
 - [ ] accepted
 
 What:
-- like step 6; on arrival the arm settles, then "Find grips" (capture service of `grip_suggestion_node.py`)
-- take the object nearest to the clicked one (at most about 3 cm away), then the existing "Grip" (`grip_widget.py`)
+- like step 6; on arrival the arm settles, then "Find grips" (capture service of `grip/suggestion_node.py`)
+- take the object nearest to the clicked one (at most about 3 cm away), then the existing "Grip" (`grip/grip_widget.py`)
 - if there is none, or only "not grippable": stop and say why, nothing is gripped
 
 You check:
@@ -192,11 +192,11 @@ You check:
 Notes (as built): menu action "Grip Object". It runs: drive there as "Move Here" (all stop rules of step 6 apply, and
 if the drive ends for any reason nothing else happens) -> the arm goes to the exact imaging position and the robot has
 to stand still -> "Find grips" -> the object nearest to the clicked spot is chosen, using an object image that
-`grip_suggestion_node.py` now saves with every capture (`labels.png`; restart the node, an old node gives the message
+`grip/suggestion_node.py` now saves with every capture (`labels.png`; restart the node, an old node gives the message
 "no object image") and the clicked spot projected into the image, at most 3 cm from the object -> "Grip" of the grip
 panel. If nothing is within 3 cm ("Nothing found at the clicked spot: the nearest object is N cm away"), or the object
 cannot be gripped (the reason of the grip planning is shown), nothing is gripped. The result is shown in the status
-under the picture and in the grip panel. STOP buttons end every phase. Code: `scripts/grip_object.py`; tested with the
+under the picture and in the grip panel. STOP buttons end every phase. Code: `src/jetauto_panel/grip/grip_object.py`; tested with the
 real grip widget on a simulated arm (`tests/test_grip_object.py`): grips the clicked one of two objects, also when the
 click is 2 cm beside it, refuses bare floor / not grippable / failed drive / old node.
 
@@ -217,9 +217,9 @@ click is 2 cm beside it, refuses bare floor / not grippable / failed drive / old
 
 ## Reused
 
-- `panels/joystick_panel.py`: the `JSComponent` pattern
-- `panels/html_camera_stream.py`: `robot_host()`, stream URL
-- `scripts/arm_geometry.py`, `scripts/grip_widget.py` (`ArmMover`, `find_grips`, `grip`)
-- `scripts/grip_suggestion_node.py`: capture service
-- `scripts/drive_widget.py` (`DriveNode.publish_velocity`), `scripts/lidar_widget.py` (`ScanNode`)
-- `scripts/joints_widget.py` (`pause()` / `resume()`)
+- `src/jetauto_panel/panels/joystick.py`: the `JSComponent` pattern
+- `src/jetauto_panel/panels/camera_stream.py`: `robot_host()`, stream URL
+- `src/jetauto_panel/arm/geometry.py`, `src/jetauto_panel/grip/grip_widget.py` (`ArmMover`, `find_grips`, `grip`)
+- `src/jetauto_panel/grip/suggestion_node.py`: capture service
+- `src/jetauto_panel/drive/drive_widget.py` (`DriveNode.publish_velocity`), `src/jetauto_panel/robot/lidar_widget.py` (`ScanNode`)
+- `src/jetauto_panel/arm/joints_widget.py` (`pause()` / `resume()`)

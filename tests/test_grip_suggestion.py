@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 # encoding: utf-8
-"""Tests for scripts/grip_suggestion.py, mostly on synthetic scenes.
+"""Tests for grip/suggestion.py, mostly on synthetic scenes.
 
     cd ~/jetauto_matthias && .venv/bin/python -m unittest discover tests -v
 """
 import math
 import os
-import sys
 import unittest
 
 import cv2
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'scripts'))
-from grip_suggestion import DOUBTFUL, GOOD, NOT_GRIPPABLE, draw_grips, load_scene, suggest_grips  # noqa: E402
+from jetauto_panel.grip.suggestion import DOUBTFUL, GOOD, NOT_GRIPPABLE, draw_grips, load_scene, suggest_grips  # noqa: E402
 
 F, W, H = 420.0, 640, 400
 K = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1]])

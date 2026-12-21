@@ -5,7 +5,6 @@ The tests of the execution need a shell where ROS 2 is sourced, they are skipped
 import json
 import math
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -15,12 +14,11 @@ import unittest
 import numpy as np
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path.insert(0, os.path.join(ROOT, 'scripts'))
-import arm_geometry as geo
-from grip_plan import plan_grip, safe_way, to_base
+from jetauto_panel.arm import geometry as geo
+from jetauto_panel.grip.plan import plan_grip, safe_way, to_base
 
 try:
-    import grip_widget as gw
+    from jetauto_panel.grip import grip_widget as gw
 except ImportError:
     gw = None
 

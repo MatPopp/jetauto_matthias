@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jetauto-panel"
+version = "0.1.0"
+description = "Control panel for the Hiwonder ROSOrin Pro (previously JetAuto Pro) robot"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+# ROS 2 Humble and the packages of ~/ros2_ws are needed too, they come from the sourced shell
+dependencies = ["panel>=1.9", "bokeh", "param", "numpy", "opencv-python"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

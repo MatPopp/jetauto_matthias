@@ -1,19 +1,14 @@
 """Following an object in the image and in the odom frame. Synthetic images, no robot, no ROS."""
 import math
-import os
-import sys
 import types
 import unittest
 
 import cv2
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 from test_click_target import IMAGING, K, H, W, pixel_of
-import click_target
-import object_tracker as ot
+from jetauto_panel.tracking import click_target
+from jetauto_panel.tracking import object_tracker as ot
 
 SIZE = (W, H)
 
@@ -122,7 +117,7 @@ class Handles:
 
 
 try:
-    import object_follower as of
+    from jetauto_panel.tracking import object_follower as of
 except ImportError:
     of = None
 

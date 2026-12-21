@@ -1,16 +1,14 @@
-"""Position of a clicked pixel in robot coordinates (scripts/click_target.py). No ROS and nothing moves."""
+"""Position of a clicked pixel in robot coordinates (tracking/click_target.py). No ROS and nothing moves."""
 import os
-import sys
 import unittest
 
 import cv2
 import numpy as np
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path.insert(0, os.path.join(ROOT, 'scripts'))
-import arm_geometry as geo
-from click_target import DEPTH, FLOOR, NONE, describe, label, locate
-from grip_suggestion import load_scene
+from jetauto_panel.arm import geometry as geo
+from jetauto_panel.tracking.click_target import DEPTH, FLOOR, NONE, describe, label, locate
+from jetauto_panel.grip.suggestion import load_scene
 
 IMAGING = (521, 361, 310, 72, 515)
 LOOKING_FORWARD = (500, 560, 300, 230, 515)        # servo 2 - 4 turned so that the camera looks ahead

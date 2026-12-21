@@ -1,8 +1,6 @@
 """The arm keeps the camera on an object ("Look Here"): the aiming geometry, and the smooth motion of the servos.
 A fake arm that records the commands; nothing real moves."""
 import math
-import os
-import sys
 import threading
 import time
 import types
@@ -10,13 +8,10 @@ import unittest
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 from test_click_target import K
-import arm_geometry as geo
-import click_target
-import object_tracker as ot
+from jetauto_panel.arm import geometry as geo
+from jetauto_panel.tracking import click_target
+from jetauto_panel.tracking import object_tracker as ot
 
 REFERENCE = np.array([521, 361, 310, 72, 515.])
 FLOOR_SPOT = click_target.locate(K[0, 2], K[1, 2], None, K, REFERENCE).point     # where the imaging position looks
@@ -67,7 +62,7 @@ class LookAt(unittest.TestCase):
 
 
 try:
-    import arm_looker
+    from jetauto_panel.arm import looker as arm_looker
 except ImportError:
     arm_looker = None
 
@@ -244,7 +239,7 @@ class Looker(unittest.TestCase):
             self.assertIsNone(geo.collision(np.concatenate([p[-1], [515.0]])))
 
     def test_aiming_beyond_the_object_ends_in_the_imaging_position_at_the_goal_of_move_here(self):
-        import approach as ap
+        from jetauto_panel.drive import approach as ap
         self.follower.target = ot.Target((ap.GOAL[0] * 1000, ap.GOAL[1] * 1000, geo.FLOOR_Z), self.follower.pose)
         self.looker.beyond = 10.0
         self.node.pos = {i + 1: float(p) + 25 for i, p in enumerate(REFERENCE)}      # start somewhere else

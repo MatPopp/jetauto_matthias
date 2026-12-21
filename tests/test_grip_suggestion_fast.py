@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # encoding: utf-8
-"""Tests for scripts/grip_suggestion_fast.py: the same tests as for the reference, the same results, and 0.2 s.
+"""Tests for grip/suggestion_fast.py: the same tests as for the reference, the same results, and 0.2 s.
 
     cd ~/jetauto_matthias && .venv/bin/python -m unittest tests.test_grip_suggestion_fast -v
 
@@ -8,16 +8,14 @@ The time limit is checked on this computer with nothing else heavy running (the 
 """
 import importlib.util
 import os
-import sys
 import time
 import unittest
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'scripts'))
-import grip_suggestion as reference  # noqa: E402
-import grip_suggestion_fast as fast  # noqa: E402
+from jetauto_panel.grip import suggestion as reference  # noqa: E402
+from jetauto_panel.grip import suggestion_fast as fast  # noqa: E402
 
 TIME_LIMIT = 0.2      # s
 

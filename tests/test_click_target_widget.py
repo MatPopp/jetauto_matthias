@@ -2,8 +2,6 @@
 
 Needs a shell where ROS 2 is sourced, skipped otherwise."""
 import json
-import os
-import sys
 import threading
 import time
 import types
@@ -11,15 +9,12 @@ import unittest
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 from test_click_target import IMAGING, K, H, W, pixel_of, render_depth
-import arm_geometry as geo
-import click_target
+from jetauto_panel.arm import geometry as geo
+from jetauto_panel.tracking import click_target
 
 try:
-    import click_target_widget as ctw
+    from jetauto_panel.tracking import click_target_widget as ctw
 except ImportError:
     ctw = None
 
