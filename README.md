@@ -151,6 +151,9 @@ same joysticks as on the main page.
 - The tab "3D view" shows the robot's own model at its place, with the arm and the gripper. Mouse: left = turn, right = move,
   wheel = zoom. Touch: one finger = turn, two = move and zoom. The arm is drawn where it was *sent*, not where it was
   measured: the model shows neither the way there nor a blocked servo. The wheels do not turn.
+- During a 3D mapping the tab "3D view" also shows its points (one per 5 cm), in the colors of the camera or by height, new
+  ones every 2 s. The lidar points and the 2D map on the floor can be switched on. After the mapping its last map stays,
+  without the robot: its place in the map is not known any more.
 - The model is made from the vendor's files at the first start (about 10 s) and kept in `data/robot_model/` (not in git).
 
 Do not use the vendor's `slam.launch.py` or `rtabmap_slam.launch.py` besides the panel: they would start the motor, camera

@@ -1,4 +1,4 @@
-"""The 3D view of the navigation page: the robot at its place, with the arm as it was commanded.
+"""The 3D view of the navigation page: the robot at its place, with the arm as it was commanded, in the 3D map.
 
 All poses come from tf. robot_state_publisher calculates them from the servo positions that were *sent*: the model shows
 neither that the arm is still on its way nor that it sags.
@@ -15,7 +15,12 @@ from jetauto_panel.robot import robot_model
 
 URL = 'robot_model'            # the web server delivers robot_model.FOLDER there
 
+IMAGE, HEIGHT, OFF = 'image', 'height', 'off'
+
 IN_MAP = 'Place of the robot in the map.'
+NO_CLOUD = 'No 3D points: only the 3D mapping makes them, the first ones after some seconds.'
+ENDED = 'The mapping has ended. This is its last map, the place of the robot in it is not known any more.\n' \
+        'Switch off "3D points" and "2D map on the floor" to see the robot again.'
 IN_ODOM = 'No mapping program runs: place of the robot since it was switched on.'
 NO_ROBOT = 'The position of the robot is not known (is the robot stack running?)'
 
@@ -69,8 +74,10 @@ def quaternion(m):
 class WorldWidget:
     """One per browser page."""
     PERIOD_MS = 100
+    MAP_EVERY = 20             # new points and a new map at most every 20th time (2 s): about 1 MB
 
     def __init__(self, model, width=700, height=640, shown=lambda: True):
+        self.source = model.source
         self.model, self.shown = model, shown        # shown: False while the view is in a tab behind another one
         self.view = WorldView(width=width, view_height=height)
         self.follow = pn.widgets.Toggle(name='Follow the robot', value=True, width=150)
@@ -79,8 +86,16 @@ class WorldWidget:
         self.behind = pn.widgets.Button(name='View from behind', width=150)
         self.above.on_click(lambda event: self.view.show_from('above'))
         self.behind.on_click(lambda event: self.view.show_from('behind'))
+        self.colors = pn.widgets.RadioButtonGroup(value=IMAGE, options={
+            '3D points: colors of the camera': IMAGE, 'by height (blue = floor, red = 2 m)': HEIGHT, 'off': OFF})
+        self.colors.link(self.view, value='cloud_colors')
+        self.lidar = pn.widgets.Toggle(name='Lidar points', width=150)
+        self.floor = pn.widgets.Toggle(name='2D map on the floor', width=150)
+        self.floor.param.watch(lambda event: self.show_floor(), 'value')
+        self.turn, self.shown_cloud, self.shown_floor, self.points = 0, 0, 0, None
         self.text = pn.pane.Str('', width=width, styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
-        self.col = pn.Column(self.view, pn.Row(self.above, self.behind, self.follow), self.text)
+        self.col = pn.Column(self.view, pn.Row(self.above, self.behind, self.follow),
+                             self.colors, pn.Row(self.lidar, self.floor), self.text)
         self.update()
 
     def panel(self):
@@ -99,6 +114,39 @@ class WorldWidget:
             return
         if self.view.parts != self.model.parts:
             self.view.parts = self.model.parts
+        if self.turn % self.MAP_EVERY == 0 or self.points is None:
+            self.show_cloud()
+            self.show_floor()
+        self.turn += 1
+
         frame, poses = self.model.poses()
+        old_map = self.view.floor or (self.points is not None and self.colors.value != OFF)
+        ended = frame != MAP and bool(old_map)
+        if ended:                                        # odom and the last map do not fit together: show only the map
+            poses = np.full_like(poses, np.nan)
         self.view.set_poses(poses.round(4))              # rounded: noise is no change
-        self.text.object = NO_ROBOT if not len(poses) or np.isnan(poses[0, 0]) else IN_MAP if frame == MAP else IN_ODOM
+        scan = self.source.scan_in(frame, flat=False) if self.lidar.value and not ended else None
+        self.view.set_scan(() if scan is None else scan.round(3))
+        self.text.object = ENDED if ended else self.status(frame, poses)
+
+    def status(self, frame, poses):
+        if not len(poses) or np.isnan(poses[0, 0]):
+            return NO_ROBOT
+        if frame != MAP:
+            return IN_ODOM
+        if self.points is None:
+            return f'{IN_MAP}\n{NO_CLOUD}'
+        n, received = len(self.points.points), self.points.received
+        return f'{IN_MAP}\n{n:,} 3D points' + (f' (of {received:,}, thinned)' if n < received else '')
+
+    def show_cloud(self):
+        number, cloud = self.source.cloud()
+        if number != self.shown_cloud:
+            self.shown_cloud, self.points = number, cloud
+            self.view.set_cloud(*(() if cloud is None else (cloud.points, cloud.colors)))
+
+    def show_floor(self):
+        number, image = self.source.map_image() if self.floor.value else (0, None)
+        if number != self.shown_floor:
+            self.shown_floor = number
+            self.view.set_floor(*(() if image is None else (image.cells, image.x, image.y, image.width, image.height)))

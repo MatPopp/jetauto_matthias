@@ -1,6 +1,7 @@
-"""3D view of a robot with three.js as a Panel component. Knows nothing about ROS.
+"""3D view of a robot and its surroundings with three.js as a Panel component. Knows nothing about ROS.
 
-    python -m jetauto_panel.panels.world_view.world_view        # demo: a box that drives in a circle, with a moving arm
+    python -m jetauto_panel.panels.world_view.world_view        # demo: a box that drives in a circle, with a moving arm,
+                                                                # in a room of 64,000 points
 
 Mouse: left = turn, right = move, wheel = zoom. Touch: one finger = turn, two = move and zoom.
 
@@ -20,6 +21,11 @@ pn.extension()
 class WorldView(JSComponent):
     parts = param.List(default=[], doc="The meshes: [{'name', 'url' of an STL file, 'color' '#rrggbb'}], the body first")
     poses = param.Bytes(default=b'', doc='set_poses()')
+    cloud = param.Bytes(default=b'', doc='set_cloud()')
+    cloud_colors = param.Selector(default='image', objects=['image', 'height', 'off'],
+                                  doc='height: blue = floor, red = 2 m and more')
+    scan = param.Bytes(default=b'', doc='set_scan()')
+    floor = param.Bytes(default=b'', doc='set_floor()')
     follow = param.Boolean(default=True, doc='The camera moves along with the robot')
     view = param.String(default='', doc='show_from()')
     view_height = param.Integer(default=600, constant=True, doc='Pixels')
@@ -35,6 +41,25 @@ class WorldView(JSComponent):
         data = np.asarray(poses, '<f4').reshape(-1, 7).tobytes()
         if data != self.poses:
             self.poses = data
+
+    def set_cloud(self, points=(), colors=()):
+        """Points n x 3 in m, colors n x 3 (0 - 255: red, green, blue)."""
+        self.cloud = np.asarray(points, '<f4').tobytes() + np.asarray(colors, np.uint8).tobytes()
+
+    def set_scan(self, points=()):
+        """Red points, n x 3 in m."""
+        data = np.asarray(points, '<f4').tobytes()
+        if data != self.scan:
+            self.scan = data
+
+    def set_floor(self, cells=None, x=0.0, y=0.0, width=0.0, height=0.0):
+        """A map on the floor. Cells (uint8, first row = smallest y): 0 = free (white) ... 100 = occupied (black), more =
+        unknown (not drawn). x, y: lower left corner in m. Without cells: no map."""
+        if cells is None:
+            self.floor = b''
+        else:
+            rows, columns = np.shape(cells)
+            self.floor = np.array([columns, rows, x, y, width, height], '<f4').tobytes() + np.asarray(cells, np.uint8).tobytes()
 
     def show_from(self, where):
         """Puts the camera 'above' or 'behind' the robot."""
@@ -58,10 +83,19 @@ def demo():
     box(folder / 'body.stl', (-0.14, -0.1, 0.02), (0.14, 0.1, 0.15))
     box(folder / 'arm.stl', (-0.015, -0.015, 0), (0.015, 0.015, 0.3))
     started = time.monotonic()
+    u, v = np.random.default_rng(1).uniform(-1, 1, (2, 64000))
+    side = np.arange(64000) % 5                       # four walls and the floor
+    walls = np.where(side < 2, 2.0, u * 2), np.where(side < 2, u * 2, 2.0)
+    sign = np.where(side % 2, 1, -1)
+    room = np.stack([np.where(side == 4, u * 2, np.where(side < 2, sign * walls[0], walls[0])),
+                     np.where(side == 4, v * 2, np.where(side < 2, walls[1], sign * walls[1])),
+                     np.where(side == 4, 0, 1 + v)], axis=1)
+    colors = np.array([(200, 80, 80), (80, 200, 80), (80, 80, 200), (200, 200, 80), (150, 150, 150)])[side]
 
     def page():
         w = WorldView(parts=[dict(name='body', url='demo/body.stl', color='#cad1ee'),
                              dict(name='arm', url='demo/arm.stl', color='#e08030')], width=800)
+        w.set_cloud(room, colors)
 
         def move():
             a = (time.monotonic() - started) * 0.3
@@ -70,7 +104,7 @@ def demo():
             w.set_poses([(math.cos(a), math.sin(a), 0, 0, 0, s, c),
                          (math.cos(a), math.sin(a), 0.15, -s * st, c * st, s * ct, c * ct)])
         pn.state.add_periodic_callback(move, 100)
-        return w
+        return pn.Column(w, pn.widgets.RadioButtonGroup.from_param(w.param.cloud_colors))
 
     pn.serve(page, port=22223, static_dirs={'demo': str(folder)}, allow_websocket_origin=['*'], show=False)
 

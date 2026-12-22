@@ -24,6 +24,13 @@ class MapImage:
     height: float
 
 
+@dataclass
+class Cloud:
+    points: np.ndarray         # n x 3, float32
+    colors: np.ndarray         # n x 3, uint8: red, green, blue
+    received: int              # points before thinning
+
+
 def pose_matrix(translation, rotation):
     """4 x 4 matrix of a geometry_msgs translation and quaternion."""
     x, y, z, w = rotation.x, rotation.y, rotation.z, rotation.w
@@ -78,3 +85,42 @@ def scan_points(msg):
     angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment
     ok = np.isfinite(ranges) & (ranges >= max(msg.range_min, 1e-3)) & (ranges <= msg.range_max)
     return np.stack([np.cos(angles[ok]), np.sin(angles[ok])], axis=1) * ranges[ok, None]
+
+
+def scan_points_3d(msg, pose):
+    """The points of a scan (n x 3) at the height of the lidar, `pose` is that of the lidar."""
+    flat = scan_points(msg)
+    return flat @ pose[:3, :2].T + pose[:3, 3]
+
+
+def cloud(msg, most=150000):
+    """Cloud of a sensor_msgs/PointCloud2 with x, y, z and maybe rgb, thinned to at most `most` points."""
+    at = {f.name: f.offset for f in msg.fields}
+    end = '>' if msg.is_bigendian else '<'
+    names = ['x', 'y', 'z'] + [n for n in ('rgb', 'rgba') if n in at][:1]
+    kind = np.dtype({'names': names, 'formats': [end + 'f4'] * 3 + [end + 'u4'] * (len(names) - 3),
+                     'offsets': [at[n] for n in names], 'itemsize': msg.point_step})
+    rows = np.ndarray((msg.height, msg.width), kind, bytes(msg.data), strides=(msg.row_step, msg.point_step)).ravel()
+    points = np.stack([rows['x'], rows['y'], rows['z']], axis=1).astype(np.float32)
+    ok = np.isfinite(points).all(axis=1)
+    if len(names) > 3:
+        packed = rows[names[3]]
+        colors = np.stack([packed >> 16 & 255, packed >> 8 & 255, packed & 255], axis=1).astype(np.uint8)
+    else:
+        colors = np.full((len(points), 3), 200, np.uint8)
+    points, colors = points[ok], colors[ok]
+    keep = thin(points, most)
+    return Cloud(points[keep], colors[keep], len(points))
+
+
+def thin(points, most, cell=0.06):
+    """Indices of at most `most` points: one per cell of a grid that is made coarser until they are few enough."""
+    keep = np.arange(len(points))
+    if len(points) <= most:
+        return keep
+    low = points.min(axis=0)
+    while len(keep) > most:
+        i = ((points - low) / cell).astype(np.int64)
+        keep = np.sort(np.unique((i[:, 0] << 42) + (i[:, 1] << 21) + i[:, 2], return_index=True)[1])
+        cell *= 1.25
+    return keep

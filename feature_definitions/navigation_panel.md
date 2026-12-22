@@ -1,6 +1,6 @@
 # Navigation panel
 
-State: in progress. Steps 1 to 3 are built. Step 1 was accepted by going on to step 2, steps 2 and 3 wait for your acceptance.
+State: in progress. Steps 1 to 4 are built. Step 1 was accepted by going on to step 2, steps 2 to 4 wait for your acceptance.
 
 ## Goal and use case
 
@@ -83,6 +83,21 @@ You check:
 
 `/cloud_map` around the robot, colored by image or by height; lidar points and the 2D map as floor can be
 switched on.
+
+- New points at most every 2 s, only while the 3D view is visible. More than 150,000 are thinned evenly.
+- "View from above" shows the whole map. Points close to the camera are drawn small, so that they do not hide the robot.
+- After the mapping its last map stays, without the robot. With points and floor switched off the robot is back.
+
+Code: `conversions.cloud()`, `MapSource.cloud()`, `WorldWidget`, `world_view.js`. Tested in `tests/test_world.py` and in a
+browser with the real cloud of the map from 2026-12-20 (67,698 points, loaded from its database) and a simulated robot. In
+that cloud the floor is level within about 3 cm over 6 x 7 m, so step 6 is probably not needed.
+
+You check:
+- "3D mapping", tab "3D view", drive around: the points appear, and the robot stands on the floor between them.
+- "by height": the floor is blue, the upper parts of the walls red. Look from the side: is the floor level?
+- "Lidar points" lie on the walls, "2D map on the floor" lies under the points.
+- Joysticks and STOP react as fast as without the 3D view, also on the tablet.
+- "Stop mapping": the map stays, the text explains why the robot is gone.
 
 ### Step 5: Look at saved maps
 
