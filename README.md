@@ -99,7 +99,12 @@ cd ~/jetauto_matthias
 ```
 
 Tests: `cd ~/jetauto_matthias && .venv/bin/python -m unittest discover tests` (with ROS 2 sourced, otherwise the tests of
-the gripping are skipped; they use a simulated arm, nothing moves)
+the gripping are skipped; they use a simulated arm, nothing moves). Shared fakes for the tests are in `tests/helpers.py`.
+
+Known: `test_grip_suggestion_fast.Speed.test_example_scene_within_the_limit` fails (about 0.3 s against a limit of
+0.2 s), already before the move into `src/`, cause not examined. `test_arm_looker` and `test_grip_suggestion_fast` measure
+times: they can fail when the computer is busy, so run them alone (`.venv/bin/python -m unittest test_arm_looker` in `tests/`).
+`test_grip_execution` takes a few minutes in one go.
 
 ### Gripping
 
@@ -155,6 +160,9 @@ same joysticks as on the main page.
   ones every 2 s. The lidar points and the 2D map on the floor can be switched on. After the mapping its last map stays,
   without the robot: its place in the map is not known any more.
 - The model is made from the vendor's files at the first start (about 10 s) and kept in `data/robot_model/` (not in git).
+  It needs `xacro` and the robot type `MACHINE_TYPE` from the ROS environment (the panel is started from a shell with
+  ROS sourced anyway), and Open3D in the system's Python `/usr/bin/python3` (the `.venv` has no Open3D, the panel calls the
+  system's Python for it). If something is missing, the 3D view shows "No model of the robot" with the reason.
 
 Do not use the vendor's `slam.launch.py` or `rtabmap_slam.launch.py` besides the panel: they would start the motor, camera
 and lidar drivers a second time.
@@ -162,7 +170,8 @@ Plan and state: [navigation_panel.md](feature_definitions/navigation_panel.md)
 
 ### Folders
 
-- `src/jetauto_panel/`: the package
+- `src/jetauto_panel/`: the package. Two rules: `panels/` never imports ROS or other parts of the package, and calculation
+  (geometry, conversions, grip rules) stays free of ROS and Panel, so that it can be tested without a robot.
   - `app.py`: the panel server, puts everything together
   - `panels/`: reusable Panel components without ROS or robot logic: `joystick.py`, `camera_stream.py` (stream of a web
     video server), `camera_crosshair.py` (video pane with a crosshair, set by click or from Python).
