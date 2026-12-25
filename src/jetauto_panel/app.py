@@ -18,6 +18,8 @@ from jetauto_panel.drive.drive_widget import DriveNode, DriveWidget
 from jetauto_panel.grip.grip_widget import GripWidget
 from jetauto_panel.arm.looker import ArmLooker
 from jetauto_panel.drive.approach_driver import ApproachDriver
+from jetauto_panel.drive.keyboard_mode import KeyboardMode
+from jetauto_panel.drive.keyboard_widget import KeyboardWidget
 from jetauto_panel.grip.grip_object import GripObject
 from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
@@ -132,6 +134,16 @@ class RobotApp:
         self.grip_widget.stop_hooks.append(looker.stop)
         self.grip_column = pn.Column(self.grip_image_panel, self.grip_widget.panel())
 
+        # Keyboard control (feature_definitions/keyboard_control.md). STOP and grip actions end it, too
+        self.keyboard = KeyboardMode(
+            self.drive_node, self.drive_widget, self.arm_node, self.joints_widget, arm_lock=self.grip_widget.busy,
+            arm_locked_for_driving=lambda: self.mapping.mode == '3D' and self.mapping.state != IDLE,
+            busy_driving=lambda: driver.running, before=lambda: looker.stop('keyboard control'),
+            floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand)
+        self.grip_widget.stop_hooks.append(self.keyboard.stop)
+        self.click_target_widget.keyboard = self.keyboard
+        self.drive_column.insert(0, KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC)).panel())
+
         self.operator_row = pn.Row(self.gripper_column,
                                    # self.lidar_widget,
                                    self.drive_column,
@@ -156,10 +168,12 @@ class RobotApp:
         stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)
         stop_button.on_click(lambda event: (self.grip_widget.stop(), self.click_target_widget.stop_all()))
         camera = HtmlCameraPanel(robot_host(), "8080", RGB_TOPIC).panel()
+        keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC))
+        pn.state.on_session_destroyed(lambda context: keyboard.close())
         views = pn.Tabs(('2D map', MapWidget(self.map_source).start().panel()))
         views.append(('3D view', WorldWidget(self.robot_model, shown=lambda: views.active == 1).start().panel()))
         maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), views)
-        return pn.Row(maps, pn.Column(camera, stop_button, self.drive_widget.panel()))
+        return pn.Row(maps, pn.Column(keyboard.panel(), camera, stop_button, self.drive_widget.panel()))
 
     def stop_app_callback(self, event):
         print("stop app")
@@ -167,6 +181,7 @@ class RobotApp:
 
     def shutdown(self):
         self.closing = True
+        self.keyboard.stop('the panel ends')
         # Let the drive loop send its final zero command while the node still exists
         self.drive_widget._stop_event.set()
         self.drive_widget.periodic_thread.join(timeout=1.0)

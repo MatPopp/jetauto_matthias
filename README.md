@@ -140,6 +140,14 @@ The calculation is in `src/jetauto_panel/grip/plan.py` (way of the gripper) and 
 gripper, from the URDF). Not considered: other objects beside the way of the gripper, except that it passes above the
 highest one.
 
+### Keyboard control
+
+The button "Keyboard control" (on both pages) opens a large camera picture; click into it to capture the mouse.
+W A S D drive, the mouse turns the robot and tilts the camera (**looking down brings the gripper to the floor**, far up
+looks back over the arm), Q / E turn the arm, Y / C close / open the gripper, 2 looks straight ahead, Space stops,
+Esc leaves. **It moves robot and arm.** It stops when the browser is gone. Details and what to check:
+[keyboard_control.md](feature_definitions/keyboard_control.md)
+
 ### Navigation page
 
 `http://<robot-ip>:22222/navigation` shows a 2D map with the robot and the lidar points, next to the camera picture and the
@@ -180,8 +188,8 @@ Plan and state: [navigation_panel.md](feature_definitions/navigation_panel.md)
     `npm ci && npm run build`. The built file `js/dist/world_view.mjs` belongs into git, the robot needs no Node.
   - `robot/`: start of the ROS 2 services, camera topics, colored depth image, lidar widget,
     `robot_model.py` makes the 3D model for the browser
-  - `arm/`: geometry and smooth motion of the arm (`mover.py`), joints widget, `looker.py` keeps the camera on an object ("Look Here")
-  - `drive/`: chassis joysticks, `approach.py` and `approach_driver.py` drive the robot to an object ("Move Here")
+  - `arm/`: geometry and smooth motion of the arm (`mover.py`), joints widget, `tilt.py` (way of the arm in the keyboard control), `looker.py` keeps the camera on an object ("Look Here")
+  - `drive/`: keyboard control (`keyboard_mode.py`, `keyboard_motion.py`), chassis joysticks, `approach.py` and `approach_driver.py` drive the robot to an object ("Move Here")
   - `tracking/`: `click_target*.py` turn a click in the RGB pane into a position in robot coordinates,
     `object_tracker.py` and `object_follower.py` follow that object in the image and in the odom frame
   - `grip/`: grip suggestions and gripping, `grip_object.py` finds the grips of the clicked object and grips it ("Grip Object")

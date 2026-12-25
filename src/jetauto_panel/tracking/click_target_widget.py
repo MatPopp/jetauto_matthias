@@ -41,6 +41,7 @@ class ClickTargetWidget:
         self.depth_msg, self.depth_time = None, 0.0
         self.clicks = 0                     # only the newest click shows its result
         self.grip_object = None             # GripObject, set by whoever has the arm and the drive (None: "Grip Object" is not available)
+        self.keyboard = None                # KeyboardMode, ends with STOP and before the menu actions move something
         self.driver = None                  # ApproachDriver, set by whoever has the drive (None: "Move Here" is not available)
         self.looker = None                  # ArmLooker, set by whoever has the arm (None: "Look Here" is not available)
 
@@ -111,6 +112,8 @@ class ClickTargetWidget:
         if not self.follower.following or self.follower.target is None:
             self.status.object = f'{action}: the position of that spot is not known, nothing moves'
             return
+        if self.keyboard is not None:
+            self.keyboard.stop(f'"{action}" was chosen')
         try:
             {'Move Here': self.driver, 'Grip Object': self.grip_object}.get(action, self.looker).start()
         except Exception as e:
@@ -118,6 +121,8 @@ class ClickTargetWidget:
 
     def stop_all(self):
         """STOP: the robot and the arm."""
+        if self.keyboard is not None:
+            self.keyboard.stop()
         for part in (self.grip_object, self.driver, self.looker):
             if part is not None:
                 part.stop('STOP') if part is not self.grip_object else part.stop()

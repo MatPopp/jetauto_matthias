@@ -1,0 +1,161 @@
+# Keyboard control mode
+
+State: steps 1 to 4 are implemented and accepted on the robot.
+
+## Purpose
+
+The keyboard control mode operates the chassis, the camera direction, the arm and the gripper with keyboard and mouse,
+in the manner of a first person shooter. It is switched on by a button and shows an indicator while it is active.
+
+## Requirements
+
+- W / A / S / D move the chassis, horizontal mouse movement turns it.
+- Vertical mouse movement tilts the camera over the whole range the arm allows: down to the floor, up, and further over
+  the arm to the back (upside down).
+- Looking down far enough brings the gripper to the floor, so that objects can be gripped manually.
+- Q / E turn the arm (servo 1) left / right. 2 returns the view to the center.
+- Y closes and C opens the gripper at constant speed.
+- Velocity changes are smooth: the chassis accelerates from standstill to maximum speed in 1 s and stops in 0.3 s.
+
+## Operation
+
+The button "Keyboard control" is above the camera picture on the main page and on the navigation page. It opens a large
+camera picture. A click into the picture captures the mouse (browser "pointer lock") and activates the mode. An
+indicator shows ACTIVE, the camera tilt, the gripper opening and the held keys. Esc ends the mode.
+
+| Input | Effect |
+|---|---|
+| W / S | drive forward / backward |
+| A / D | drive sideways left / right (Mecanum wheels) |
+| Mouse left / right | turn the chassis by an angle proportional to the mouse movement |
+| Mouse up / down | tilt the camera: from the gripper on the floor to looking back over the arm |
+| Q / E | turn arm and camera left / right (servo 1) |
+| Y / C | close / open the gripper while held (1.5 s from open to closed) |
+| 2 | center the view: straight ahead and level, gripper unchanged |
+| Space | stop all motion |
+| Esc | end the mode |
+
+- W, A, S, D, Q, E and 2 are identified by their position on the keyboard.
+- Y and C are identified by their letter (on a German keyboard, Y is at the position of the English Z).
+- A slider sets the mouse sensitivity.
+
+## Motion
+
+The ramps are calculated on the robot, so that network delays do not affect the smoothness.
+
+| Quantity | Maximum | Ramp |
+|---|---|---|
+| Driving | 0.4 m/s | 1 s to maximum, 0.3 s to standstill |
+| Turning (chassis) | 1.0 rad/s | same |
+| Servo 1 | 60°/s | same |
+| Camera tilt | 45°/s | same |
+| Gripper | 300 servo steps/s | none (constant speed) |
+
+A change of direction brakes first and then accelerates. Diagonal driving is not faster than straight driving.
+
+## Arm movement (`arm/tilt.py`)
+
+Vertical mouse movement moves the arm along one fixed path. Servos 2, 3 and 4 are interpolated between four poses, so
+that moving up and down follows the same path without drift.
+
+| Camera tilt | Arm pose |
+|---|---|
+| 194° (backwards and slightly down, picture upside down) | over the back, camera 7 cm above screen and lidar |
+| 90° (straight up) | upright |
+| 0° (straight ahead) | upright, lowest load on servo 2 |
+| -87° (straight down) | open fingertips 2 mm above the floor, 20 cm in front of the robot center |
+
+- While the fingers close at the floor, the arm compensates the change of the tip position (up to 25 mm), so that the
+  tips stay at floor level.
+- The floor height includes the correction of the grip settings (`config/grip_config.json`).
+- Activating the mode moves nothing. From a pose beside the path (for example the imaging position), the arm joins the
+  path within the first 45° of mouse movement.
+
+### Protection of servos 2 and 10
+
+- The floor cannot be reached without servo 2: below 0° it moves forward and carries the weight of the arm.
+- Servo 2 is commanded at most 60 steps ahead of its measured position. If it stays behind without moving, downward
+  motion stops and the indicator shows "SERVO 2 DOES NOT FOLLOW: look up".
+- The gripper (servo 10) is commanded at most 90 steps beyond the position at which an object stops the fingers.
+
+## Safety
+
+- The chassis keeps its last speed until a new command arrives. Motion therefore requires a continuously renewed
+  command: the browser reports the held keys 10 times per second. Without a report for 0.3 s, robot and arm stop
+  (lost Wi-Fi, closed laptop, crashed or frozen browser). After 2 s the mode ends.
+- After such a stop, a key that is still held has no effect until it is pressed again.
+- A watchdog on the robot stops the chassis if the control loop stalls.
+- Further stop conditions: Space, Esc, loss of mouse capture, window or tab in the background, closed page, STOP,
+  operation of a joystick or slider.
+- Only one browser page controls the robot at a time.
+- The mode does not start while the robot drives autonomously ("Move Here") or a grip action is running. Starting it
+  ends "Look Here". A grip action or a menu action of the camera picture ends the mode.
+- While the arm is locked (3D mapping), only driving and turning are available.
+
+### Limitations
+
+- If the panel process itself dies, no zero speed is sent. This also applies to the joysticks and "Move Here".
+- There is no obstacle stop, as with the joysticks.
+- With the gripper at the floor, driving drags it along.
+- In the upside-down view, left and right of the mouse appear mirrored.
+- The mode requires a PC with keyboard and mouse.
+
+## Implementation
+
+| File | Content |
+|---|---|
+| `panels/keyboard_control/` | browser part (keys, mouse), independent of ROS |
+| `drive/keyboard_motion.py` | speed ramps (calculation only) |
+| `arm/tilt.py` | arm path (calculation only) |
+| `drive/keyboard_mode.py` | control loop |
+| `drive/keyboard_widget.py` | button of a page |
+| `tests/test_keyboard.py` | automated tests with a simulated robot |
+
+## Verification steps
+
+All steps are implemented. Each step is accepted separately after verification on the robot, with free space around it.
+
+### Step 1: Mode, camera picture, driving
+
+- [x] accepted
+
+| Action | Expected result |
+|---|---|
+| W, A, S, D and combinations | motion in the four directions and diagonally; about 1 s to full speed, much quicker stop |
+| While driving: Esc, switching the window, closing the tab, disconnecting the PC's Wi-Fi | the robot stops in each case |
+| Operating a joystick, or STOP from a second device | the mode ends |
+
+### Step 2: Turning with the mouse
+
+- [x] accepted
+
+| Action | Expected result |
+|---|---|
+| Mouse right / left | the robot turns right / left |
+| Small mouse movement | small turn; turning ends shortly after the mouse stops |
+
+### Step 3: Camera tilt
+
+- [x] accepted
+
+| Action | Expected result |
+|---|---|
+| Mouse down | the gripper reaches the floor without hovering or pressing; otherwise the floor height needs adjustment |
+| Mouse up from the floor | the arm lifts again; no "SERVO 2 DOES NOT FOLLOW" on the way |
+| Mouse far up | the camera passes the vertical and looks back; screen, lidar and cables are not touched |
+
+### Step 4: Arm rotation, centering, gripper
+
+- [x] accepted
+
+| Action | Expected result |
+|---|---|
+| Q / E | the arm turns left / right |
+| 2 | the camera looks straight ahead and level |
+| At a small object: look down, hold Y, look up | the object is gripped and held |
+| C | the object is released |
+
+## Assumptions
+
+- "Center" (key 2) means straight ahead and level, not all servos at their middle position. The gripper is unchanged.
+- Vertical mouse movement is not inverted: mouse up looks up.

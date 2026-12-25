@@ -189,6 +189,12 @@ class GripWidget:
 
     # ---------------------------------------------------------------- actions
 
+    def moved_by_hand(self, gripper):
+        """The arm was moved by the keyboard control: what was known about the gripper's place does not hold."""
+        self.hovering = None
+        if gripper and self.held is not None:
+            self.held, self.empty_reason = None, 'the gripper was moved by hand'
+
     def floor_z(self):
         return geo.FLOOR_Z + self.config['correction_mm'][2]
 
