@@ -3,6 +3,7 @@
 """The RGB pane of the panel: a click shows where the clicked spot is, relative to the robot. Nothing moves.
 
 At the click it reads the servo positions and takes the newest depth image (tracking/click_target.py does the calculation).
+If a container or an edge is there, its rim is marked and described, too (grip/container.py).
 After the click the object is followed in the camera image (tracking/object_follower.py): the crosshair moves along; when the
 image loses the object, the crosshair shows where odometry says it is.
 The menu actions: "Look Here" (arm/looker.py), "Move Here" (drive/approach_driver.py), "Grip Object"
@@ -18,17 +19,20 @@ from sensor_msgs.msg import CameraInfo, Image
 
 from jetauto_panel.panels.camera_crosshair import CameraCrosshair
 
+from jetauto_panel.grip.container import NoRim, describe as describe_rim, find_rim
 from jetauto_panel.tracking import click_target, menu
 from jetauto_panel.tracking.object_follower import BY_ODOMETRY, ObjectFollower
 from jetauto_panel.tracking.object_tracker import SEEN
 from jetauto_panel.arm.mover import ArmMover
 
 LOST_COLOR = '#40a0ff'
+RIM_COLOR = '#ff40ff'
 COLORS = {click_target.DEPTH: '#30ff30', click_target.FLOOR: '#ffa000', click_target.NONE: '#ff3030'}
 
 
 class ClickTargetWidget:
     MAX_DEPTH_AGE = 1.0       # s, an older depth image is not used (the camera may have stopped)
+    RIM_SHOWN = 12.0          # pixels the object may move in the image until the mark of the rim is removed
     MOVING = 3.0              # servo steps the arm may move while the spot is calculated
 
     def __init__(self, arm_node, stream_src, depth_topic='/depth_cam/depth0/image_raw',
@@ -37,6 +41,7 @@ class ClickTargetWidget:
         self.mover = ArmMover(arm_node)
         self.K = None
         self.depth_msg, self.depth_time = None, 0.0
+        self.rim_for = None                 # pixel of the click whose rim is marked
         self.clicks = 0                     # only the newest click shows its result
         self.grip_object = None             # GripObject, set by whoever has the arm and the drive (None: "Grip Object" is not available)
         self.put_here = None                # PutHere (None: "Put down here" is not available)
@@ -95,17 +100,29 @@ class ClickTargetWidget:
     def show(self, number, x, y, mark, note=''):
         """Calculates the spot and shows it, if no newer click has come meanwhile."""
         try:
-            spot, moving = self.measure(x, y)
+            spot, moving, rim = self.measure(x, y, with_rim=True)
             text = note + click_target.describe(spot, moving)
+            if rim is not None:
+                text += '\n' + (f'No rim: {rim}' if isinstance(rim, NoRim) else describe_rim(rim))
         except Exception as e:
-            spot, moving, text = None, False, f'{note}Cannot tell: {e}'
+            spot, moving, rim, text = None, False, None, f'{note}Cannot tell: {e}'
         if number != self.clicks:
             return
         self.text.object = text
         self.node.get_logger().info('Click: ' + text.replace('\n', ' | '))
+        self.mark_rim(None)
         if mark and spot is not None:
             self.camera.set_crosshair(x, y, COLORS[spot.source], click_target.label(spot))
+            self.mark_rim(rim, x, y)
             self.follow(x, y, spot)
+
+    def mark_rim(self, rim, x=None, y=None):
+        if rim is None or isinstance(rim, NoRim):
+            self.rim_for = None
+            self.camera.clear_line()
+        else:
+            self.camera.set_line(rim.pixels, RIM_COLOR)
+            self.rim_for = x, y
 
     def start_action(self, number, x, y, action):
         """Menu action for the spot at x, y. Returns why nothing was started, or ''."""
@@ -140,6 +157,7 @@ class ClickTargetWidget:
                 if part is not None:
                     part.stop(f'"{action}" was chosen')
             self.follower.stop()                        # its place is kept by odometry
+            self.mark_rim(None)
             self.text.object = click_target.describe(spot)
             if spot.source != click_target.NONE:
                 self.camera.set_crosshair(x, y, COLORS[spot.source], 'put here')
@@ -171,6 +189,9 @@ class ClickTargetWidget:
 
     def on_follow(self, update):
         """Called for every camera image while an object is followed."""
+        marked = self.rim_for
+        if marked and (update.pixel is None or np.hypot(update.pixel[0] - marked[0], update.pixel[1] - marked[1]) > self.RIM_SHOWN):
+            self.mark_rim(None)                         # the robot moves, the mark does not
         if update.text == BY_ODOMETRY:              # a PutAction drives there
             name, action = self.putting
             self.status.object = f'{name}: {action.last_text}'
@@ -194,20 +215,25 @@ class ClickTargetWidget:
 
     # --------------------------------------------------------------- the spot
 
-    def measure(self, x, y):
-        """(Spot, arm was moving) for the image pixel x, y."""
+    def measure(self, x, y, with_rim=False):
+        """(Spot, arm was moving) for the image pixel x, y. with_rim: and the Rim there, or the NoRim that says why not."""
         if self.K is None:
             raise RuntimeError('no camera_info from the camera')
         before = self.mover.read()
         depth = self.newest_depth()
         after = self.mover.read()
         moving = bool(np.abs(after - before).max() > self.MOVING)
-        spot = click_target.locate(x, y, depth, self.K, after,
-                                   image_size=(self.camera.image_width, self.camera.image_height))
+        size = self.camera.image_width, self.camera.image_height
+        spot = click_target.locate(x, y, depth, self.K, after, image_size=size)
         if depth is None and spot.source == click_target.FLOOR:
             self.node.get_logger().warn('Click: no current depth image, the spot is only a guess',
                                         throttle_duration_sec=5.0)
-        return spot, moving
+        if not with_rim:
+            return spot, moving
+        try:
+            return spot, moving, find_rim(x, y, depth, self.K, after, image_size=size)
+        except NoRim as e:
+            return spot, moving, e
 
     def newest_depth(self):
         msg = self.depth_msg

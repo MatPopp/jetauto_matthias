@@ -1,6 +1,6 @@
 # Put into / behind
 
-State: step 0 is built, not yet accepted.
+State: steps 0 and 1 are accepted.
 
 ## Goal and use case
 
@@ -26,14 +26,18 @@ Test scene: `data/container_scene/` (five containers, camera about 34 cm above t
 The click may land anywhere on the container: front, rim, opening or far wall. The rim may lie above or below it.
 Every depth reading becomes a point in the robot's frame: distance along the floor and height above it.
 
-1. The whole image column through the click, above and below it, is cut into segments wherever the distance jumps by
-   more than 40 mm.
+1. The whole image column through the click, above and below it, is cut into segments wherever two neighbouring points
+   are more than 40 mm apart. Height counts, too: close to the robot the distance hardly changes at a low rim.
 2. The clicked segment is the **inside** of the container if the segment below it ends at about the same height
    (45 mm) and at most 45 cm nearer. That lower segment is then the front. Otherwise the clicked segment is the front.
 3. The top of the front is the **front rim**. The top of the inside is the **far rim**, its lowest point the inside
    height. Without an inside there is only an edge ("behind").
 4. **The front rim is roughly horizontal.** The same is done for 17 columns up to 12 cm to both sides, and the height
-   most of them agree on (12 mm) wins. This removes notches, corners and most flaps.
+   most of them agree on (12 mm) wins. This removes notches, corners and most flaps. A click
+   on the floor beside a container does not count for it.
+
+The direction into the container is at right angles to the line through the rim points, the opening is measured along it.
+The inside height is the lowest point that is *seen*; the bottom may be hidden and lower.
 
 For the clearance, the highest point over the width of object and gripper counts, not the common height.
 
@@ -50,7 +54,7 @@ Tested on the test scene with 400 random clicks per container. Right = within 25
 | Bowl | 6.5 cm | 13 cm | 100 % | 100 % |
 | Pan | 6 cm | 20 cm | 100 % | 100 % |
 
-About 31 ms per click.
+About 15 ms per click.
 
 ### 2. Check the reach before driving
 
@@ -98,7 +102,7 @@ unless it was opened already.
 
 ### Step 0: Join repeated code
 
-- [ ] accepted
+- [x] accepted
 
 What: code that this action would otherwise copy again gets one place. Behaviour stays the same, except that "Put down
 at angle" no longer says how far to drive if the place is out of reach.
@@ -117,16 +121,19 @@ at angle" no longer says how far to drive if the place is out of reach.
 
 ### Step 1: Find the rim (calculation only)
 
-- [ ] accepted
+- [x] accepted
 
-What: `grip/container.py`, without ROS. A click in the camera picture shows rim height, opening and "reachable" or the
-reason why not. Nothing moves.
+What: `grip/container.py`, without ROS. A click in the camera picture shows rim height, distance and opening in the
+text below it and marks the front rim with a pink line, until the robot moves. Nothing moves by the click. Whether the arm
+reaches it is added in step 2.
 
 | Action | Expected result |
 |---|---|
 | Click on the front of each container | Rim height and opening agree with a ruler within 1.5 cm |
 | Click into a container | The same values as for its front |
-| Click on the floor | No rim |
+| Click on the floor in front of a container | That container |
+| Click on the floor without a container behind it | "No rim" |
+| Click on a closed box or another thing higher than 25 mm | "Edge" with its height, without an opening |
 
 ### Step 2: Put into, standing in front
 

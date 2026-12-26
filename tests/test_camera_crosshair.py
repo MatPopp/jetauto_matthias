@@ -22,6 +22,13 @@ class Crosshair(unittest.TestCase):
         camera.clear_crosshair()
         self.assertIsNone(camera.crosshair_position)
 
+    def test_line(self):
+        camera = CameraCrosshair()
+        camera.set_line([(1, 2), (3.5, 4)], color='#ff40ff')
+        self.assertEqual(json.loads(camera.line), {'points': [[1.0, 2.0], [3.5, 4.0]], 'color': '#ff40ff'})
+        camera.clear_line()
+        self.assertEqual(camera.line, '')
+
     def test_click_from_the_browser(self):
         camera = CameraCrosshair()
         seen = []

@@ -33,6 +33,21 @@ def render_depth(pulses, objects=()):
     return depth.reshape(H, W)
 
 
+def render_solids(pulses, solids):
+    """Like render_depth(), but the boxes have sides, too: for containers, seen from the front."""
+    pose = geo.camera_pose(pulses)
+    u, v = np.meshgrid(np.arange(W), np.arange(H))
+    rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u, float)], -1) @ pose[:3, :3].T
+    rays = np.where(np.abs(rays) < 1e-9, 1e-9, rays)
+    depth = np.where(rays[..., 2] < -1e-3, (geo.FLOOR_Z - pose[2, 3]) / rays[..., 2], np.inf)
+    for x0, x1, y0, y1, height in solids:
+        a = (np.array([x0, y0, geo.FLOOR_Z]) - pose[:3, 3]) / rays
+        b = (np.array([x1, y1, geo.FLOOR_Z + height]) - pose[:3, 3]) / rays
+        near, far = np.minimum(a, b).max(-1), np.maximum(a, b).min(-1)
+        depth = np.where((near < far) & (near > 0), np.minimum(depth, near), depth)
+    return np.where((depth > 2000) | (depth < 150), 0, depth)
+
+
 def pixel_of(point, pulses):
     pose = geo.camera_pose(pulses)
     c = pose[:3, :3].T @ (np.asarray(point, float) - pose[:3, 3])

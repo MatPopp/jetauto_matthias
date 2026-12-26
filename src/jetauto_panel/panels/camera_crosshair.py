@@ -50,6 +50,9 @@ class CameraCrosshair(JSComponent):
     crosshair = param.String(default="", doc='JSON {"x", "y", "color", "label"}, empty = none. '
                                               'Use set_crosshair() and clear_crosshair().')
 
+    line = param.String(default="", doc='JSON {"points": [[x, y], ...], "color"} in image pixels, empty = none. '
+                                         'Use set_line() and clear_line().')
+
     actions = param.List(default=[], item_type=str,
                          doc="Names in the context menu (right click or long touch), none = no menu")
 
@@ -72,6 +75,30 @@ class CameraCrosshair(JSComponent):
       const overlay = document.createElement("div")
       overlay.style.cssText = "position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none"
       wrap.appendChild(overlay)
+
+      const SVG = "http://www.w3.org/2000/svg"
+      const drawing = document.createElementNS(SVG, "svg")
+      drawing.setAttribute("preserveAspectRatio", "none")
+      drawing.style.cssText = "position:absolute; left:0; top:0; width:100%; height:100%"
+      overlay.appendChild(drawing)
+      const strokes = [["#000", 5], ["", 3]].map(([color, width]) => {     // dark outline below the line
+        const el = document.createElementNS(SVG, "polyline")
+        el.setAttribute("fill", "none")
+        el.setAttribute("stroke", color)
+        el.setAttribute("stroke-width", width)
+        el.setAttribute("vector-effect", "non-scaling-stroke")
+        drawing.appendChild(el)
+        return el
+      })
+
+      function drawLine() {
+        let l = null
+        try { l = model.line ? JSON.parse(model.line) : null } catch (e) { l = null }
+        const [w, h] = imageSize()
+        drawing.setAttribute("viewBox", "0 0 " + w + " " + h)
+        for (const el of strokes) el.setAttribute("points", l ? l.points.map((p) => p.join(",")).join(" ") : "")
+        if (l) strokes[1].setAttribute("stroke", l.color)
+      }
 
       const mark = document.createElement("div")
       mark.style.cssText = "position:absolute; width:0; height:0; display:none"
@@ -246,14 +273,16 @@ class CameraCrosshair(JSComponent):
         model.clicked = JSON.stringify({ x: x, y: y, n: clicks })
       })
 
-      img.addEventListener("load", () => { layout(); draw() })
+      img.addEventListener("load", () => { layout(); draw(); drawLine() })
       img.addEventListener("error", () => { img.alt = "video source not reachable: " + model.src })
       model.on("src", () => { img.src = model.src })
       model.on(["crosshair", "image_width", "image_height"], () => { layout(); draw() })
+      model.on(["line", "image_width", "image_height"], drawLine)
 
       img.src = model.src
       layout()
       draw()
+      drawLine()
       return wrap
     }
     """
@@ -272,6 +301,13 @@ class CameraCrosshair(JSComponent):
 
     def clear_crosshair(self):
         self.crosshair = ""
+
+    def set_line(self, points, color="#ff2020"):
+        """Draws a line through these image pixels [(x, y), ...], beside the crosshair."""
+        self.line = json.dumps({"points": [[float(x), float(y)] for x, y in points], "color": color})
+
+    def clear_line(self):
+        self.line = ""
 
     @property
     def crosshair_position(self):

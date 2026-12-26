@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 
-from helpers import H, IMAGING, K, W, pixel_of, render_depth
+from helpers import H, IMAGING, K, W, pixel_of, render_depth, render_solids
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import click_target
 
@@ -73,6 +73,19 @@ class ClickOnTheImage(unittest.TestCase):
         self.assertAlmostEqual(position[0], u, delta=0.1)
         self.assertEqual(json.loads(self.w.camera.crosshair)['color'], '#30ff30')
         self.assertIn('cm', json.loads(self.w.camera.crosshair)['label'])
+
+    def test_rim_is_described_and_marked(self):
+        self.w.on_depth(depth_message(render_solids(IMAGING, [(210, 250, -20, 60, 60)])))
+        u, v = pixel_of((230, 40, geo.FLOOR_Z + 60), IMAGING)
+        self.assertIn('Edge: 6.0 cm high', self.click(u, v))
+        self.assertGreaterEqual(len(json.loads(self.w.camera.line)['points']), 3)
+        self.w.on_follow(types.SimpleNamespace(text='seen', pixel=(u + 5, v), source=click_target.DEPTH, state=ctw.SEEN))
+        self.assertTrue(self.w.camera.line)
+        self.w.on_follow(types.SimpleNamespace(text='seen', pixel=(u + 40, v), source=click_target.DEPTH, state=ctw.SEEN))
+        self.assertEqual(self.w.camera.line, '')                     # the robot has moved
+        self.click(u, v)
+        self.assertIn('No rim', self.click(*pixel_of((250, -60, geo.FLOOR_Z), IMAGING)))
+        self.assertEqual(self.w.camera.line, '')
 
     def test_guess_without_a_current_depth_image(self):
         u, v = pixel_of((250, -30, geo.FLOOR_Z), IMAGING)
