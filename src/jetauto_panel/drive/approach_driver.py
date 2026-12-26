@@ -16,6 +16,7 @@ import threading
 import time
 
 import numpy as np
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
@@ -42,7 +43,10 @@ class ApproachDriver(Takeover):
         self.stop_event = threading.Event()
         self.thread = None
         self.end_reason = ''
-        node.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        # A group of its own: in the node's default group the camera and odometry callbacks, which are always waiting on a
+        # busy computer, come first and the lidar is never read ("no current lidar data")
+        node.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data,
+                                 callback_group=MutuallyExclusiveCallbackGroup())
 
     def on_scan(self, msg):
         self.points = ap.lidar_points(msg.ranges, msg.angle_min, msg.angle_increment, max(msg.range_min, 0.1))

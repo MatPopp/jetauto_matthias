@@ -179,7 +179,8 @@ def _corners(x, y, z):
 
 
 # In the gripper frame, from the 3D model
-_PALM = _corners((-3, 48), (-32, 24), (-42, 11))
+PALM_REACH = 48                       # the palm ends this far in front of the gripper frame
+_PALM = _corners((-3, PALM_REACH), (-32, 24), (-42, 11))
 _FINGERS = np.concatenate([_corners((9, 83), (-48, 48), (-5, 8)),        # elbows of the open fingers
                            _corners((83, 90), (-39, 39), (-2, 5))])      # open fingertips
 # In the frame of the camera housing

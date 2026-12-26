@@ -42,8 +42,8 @@ ARM_KEYS = ('KeyQ', 'KeyE', 'Digit2', 'Close', 'Open', 'Space')
 class Handover:
     """An action from the menu has the robot. Holds what the browser reports meanwhile."""
 
-    def __init__(self, run, name, size, data):
-        self.run, self.name, self.size = run, name, size
+    def __init__(self, run, name, size, spot, data):
+        self.run, self.name, self.size, self.spot = run, name, size, spot
         self.abort = False                  # a drive key or a click: stop the action, then give control back
         self.end_reason = ''                # stop the action and end the keyboard mode
         self.thread = None
@@ -111,7 +111,7 @@ class KeyboardMode:
 
     def report(self, data):
         """{'run': id of this capture of the mouse, 'keys': [codes held], 'taps': {code: presses since then},
-        'drive': {code of W A S D: share of the last 0.5 s it was held}, 'x', 'y': mouse way since then in pixels, 'choice': {'n': counts up, 'action', 'w', 'h': picture size},
+        'drive': {code of W A S D: share of the last 0.5 s it was held}, 'x', 'y': mouse way since then in pixels, 'choice': {'n': counts up, 'action', 'w', 'h': picture size, 'u', 'v': the crosshair, default the middle},
         'end': True when the browser gives up the control}"""
         run = data.get('run')
         if not run:
@@ -164,7 +164,8 @@ class KeyboardMode:
             if choice.get('n', 0) > self.chosen and self.actions is not None and not self.ending:
                 self.chosen = choice['n']
                 size = (int(choice.get('w') or 640), int(choice.get('h') or 400))
-                self.handover = Handover(run, str(choice.get('action')), size, data)
+                spot = tuple(min(size[i] - 1, max(0, float(choice.get(k, size[i] / 2)))) for i, k in enumerate('uv'))
+                self.handover = Handover(run, str(choice.get('action')), size, spot, data)
                 self.handover.thread = threading.Thread(target=self.hand_over, args=(self.handover,), daemon=True)
                 self.handover.thread.start()
 
@@ -185,7 +186,7 @@ class KeyboardMode:
             self.hard.set()                          # ends the loop; finish() keeps the run
             self.thread.join(2.0)
             if not handover.abort and not handover.end_reason:
-                job = self.actions(handover.name, handover.size)
+                job = self.actions(handover.name, handover.size, handover.spot)
                 while job.running():
                     if time.monotonic() - handover.time > self.GONE:
                         handover.end_reason = handover.end_reason or 'no connection to the browser'

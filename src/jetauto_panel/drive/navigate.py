@@ -20,12 +20,13 @@ from jetauto_panel.drive import approach as ap
 
 STAND = math.hypot(*ap.GOAL)             # m from the robot's middle to the spot at the end
 STAND_BEARING = math.atan2(ap.GOAL[1], ap.GOAL[0])
-RADIUS = 0.23                            # m the path keeps from obstacles: the front is at 0.16, the corners at 0.21
+RADIUS = 0.23                            # m the path keeps from obstacles if it can: the corners are at 0.21
+TIGHT_RADIUS = 0.16                      # m otherwise: the sides are at 0.14, the front at 0.16
 CELL = 0.05                              # m, grid of the path search
 MARGIN = 1.0                             # m the grid reaches beyond robot and spot
 MEMORY = 4.0                             # s an obstacle is remembered
 SPOT_FREE = 0.06                         # m: a lidar point this near the spot means something stands there
-LIMITS = ap.Limits(margin=0.02, stop_gap=0.04)    # less margin than the path keeps: room to cut a corner
+LIMITS = ap.Limits()                     # driving stops only if the body plus `margin` would hit something
 
 
 def plan_path(start, spot, obstacles, stand=STAND, radius=RADIUS, cell=CELL):
@@ -95,8 +96,9 @@ class Navigator:
     BLOCKED = 3.0        # s without a way until it gives up
     PROGRESS = 15.0      # s without getting 5 cm nearer (along the path) until it gives up
 
-    def __init__(self, limits=LIMITS):
-        self.limits = limits
+    def __init__(self, limits=LIMITS, object_at=None):
+        """object_at: (x, y) in odom of an object the robot drives to; the lidar points of it are no obstacle."""
+        self.limits, self.object_at = limits, object_at
         self.x, self.y = ap.Axis(limits.a_max, limits.jerk), ap.Axis(limits.a_max, limits.jerk)
         self.w = ap.Axis(limits.aw_max, limits.jerk_w)
         self.seen = {}                # (cell x, cell y) in odom -> (point, time)
@@ -115,7 +117,10 @@ class Navigator:
         for point in to_odom(points, pose):
             self.seen[tuple(np.round(point / CELL).astype(int))] = (point, now)
         self.seen = {k: v for k, v in self.seen.items() if now - v[1] <= MEMORY}
-        return np.array([v[0] for v in self.seen.values()]).reshape(-1, 2)
+        seen = np.array([v[0] for v in self.seen.values()]).reshape(-1, 2)
+        if self.object_at is not None and len(seen):
+            seen = seen[np.hypot(*(seen - self.object_at).T) >= SPOT_FREE]
+        return seen
 
     def step(self, dt, pose, spot, points, lidar_age, now):
         L = self.limits
@@ -134,7 +139,8 @@ class Navigator:
         straight = distance < self.FINAL and self.free_line(pose[:2], spot, obstacles)
         if now - self.planned >= self.PLAN:
             self.planned = now
-            self.path = plan_path(pose[:2], spot, obstacles)
+            self.path = plan_path(pose[:2], spot, obstacles) or \
+                plan_path(pose[:2], spot, obstacles, radius=TIGHT_RADIUS)
         if self.path is None and not straight and error > 0.03:
             self.blocked += dt
             self.settled = 0.0
@@ -163,7 +169,10 @@ class Navigator:
                 heading = math.atan2(goal[1], goal[0])
             if abs(heading) > 0.08:
                 spin = math.copysign(min(L.w_max, max(L.w_min, L.kp_w * abs(heading))), heading)
-            if abs(heading) <= 0.5:                             # first turn towards it, then drive
+            cannot_turn = spin != 0.0 and not ap.turn_is_free(obstacles_base(obstacles, pose), spin * 2 * L.delay, L)
+            if cannot_turn:                                     # it drives sideways as well
+                spin = 0.0
+            if abs(heading) <= 0.5 or cannot_turn:              # first turn towards it, then drive
                 unit = goal / max(1e-9, np.hypot(*goal))
                 velocity = [float(speed * unit[0]), float(speed * unit[1])]
 
@@ -171,7 +180,7 @@ class Navigator:
         pushing = math.hypot(*velocity)
         if pushing > 0:
             free, hit = ap.clearance(obstacles_base(obstacles, pose), velocity, None, L)
-            allowed = math.sqrt(2 * L.brake * max(0.0, free - L.stop_gap))
+            allowed = ap.stopping_speed(free - L.stop_gap, L)
             if free <= L.stop_gap or allowed < L.v_min * 0.5:
                 velocity = [0.0, 0.0]
                 self.x.stop_now()
@@ -185,6 +194,8 @@ class Navigator:
                 if allowed < pushing:
                     velocity = [v * allowed / pushing for v in velocity]
 
+        if spin and error <= 0.025 and not ap.turn_is_free(obstacles_base(obstacles, pose), spin * 2 * L.delay, L):
+            spin = 0.0                                          # near enough: the arm turns there by itself
         if velocity == [0.0, 0.0] and spin == 0.0 and error <= 0.025:
             self.settled += dt
             if self.settled >= L.settle:
@@ -215,7 +226,7 @@ class Navigator:
             return True
         unit = way / np.hypot(*way)
         along = np.clip((obstacles - start) @ unit, 0.0, length)
-        return bool(np.hypot(*(obstacles - start - along[:, None] * unit).T).min() > RADIUS)
+        return bool(np.hypot(*(obstacles - start - along[:, None] * unit).T).min() > TIGHT_RADIUS)
 
 
 def obstacles_base(obstacles, pose):

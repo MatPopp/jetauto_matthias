@@ -49,6 +49,7 @@ class GripWidget:
         self.empty_reason = 'nothing has been gripped since the panel was started'
         self.driven = False            # robot has driven since the image
         self.stop_hooks = []           # called before the arm is used or stopped here (e.g. to end "Look Here")
+        self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach
         self.on_stop = []              # called by STOP only
 
         self.capture_client = arm_node.create_client(Trigger, '/grip_suggestion/capture',
@@ -286,13 +287,11 @@ class GripWidget:
                 plan = self.plan(grip, hint=False)
                 if known is None or not plan.problem:
                     by_object[grip['object_index']] = plan
-        # Only what stays unreachable gets the (slow) hint in which direction to drive
-        plans = [self.plan(p.grip) if p.hint_missing else p
-                 for p in by_object.values()]
+        plans = list(by_object.values())
         plans.sort(key=lambda p: bool(p.problem))   # keeps the ranking
         options = {}
         for i, p in enumerate(plans):
-            text = p.problem or f'{p.grip["rating"]}, tilt {p.tilt:.0f}°'
+            text = 'out of reach, drives closer' if p.problem else f'{p.grip["rating"]}, tilt {p.tilt:.0f}°'
             options[f'{i + 1}: {p.grip["width"]:.0f} mm, {text}'] = i
         self.mover.timing.add('planning', time.monotonic() - planning)
         self.plans = plans
@@ -301,7 +300,7 @@ class GripWidget:
             self.select.value = 0
         self.draw()
         possible = sum(not p.problem for p in plans)
-        self.say(f'{len(plans)} objects, {possible} can be gripped from here.')
+        self.say(f'{len(plans)} objects, {possible} within reach from here.')
 
     def plan(self, grip, hint=True):
         return plan_grip(grip, self.image_pulses, self.config['correction_mm'], self.highest_z, hint=hint)
@@ -312,9 +311,15 @@ class GripWidget:
         if self.driven:
             raise Refused('The robot has driven since the image. Take a new one')
         plan = self.plans[self.select.value]
-        if plan.problem:
-            raise Refused(f'Object {self.select.value + 1}: {plan.problem}')
         return plan
+
+    def reachable(self, plan):
+        """`plan`, or if the arm cannot do it from here, the one after driving closer (grip/drive_closer.py)."""
+        if not plan.problem:
+            return plan
+        if self.drive_closer is None:
+            raise Refused(f'Object {self.select.value + 1}: {plan.problem}')
+        return self.drive_closer(plan)
 
     def let_go(self, reason):
         """Nothing is held any more."""
@@ -335,6 +340,7 @@ class GripWidget:
         self.mover.start()
         if self.is_holding():
             raise Refused('There is an object in the gripper, put it down first')
+        plan = self.reachable(plan)
         self.move_above(plan)
         direction = ''
         if plan.tilt:
@@ -372,6 +378,7 @@ class GripWidget:
         self.mover.start()
         if self.is_holding():
             raise Refused('There is an object in the gripper, put it down first')
+        plan = self.reachable(plan)
         self.hovering = None
         self.open_gripper()     # while the arm stands still; may also have been changed with the slider since
         self.say('Going down ...')
@@ -499,7 +506,7 @@ class GripWidget:
     # ---------------------------------------------------------------- picture
 
     def draw(self):
-        """The image the plans were made from, with their numbers. Gray = cannot be reached."""
+        """The image the plans were made from, with their numbers. Gray = out of reach from here."""
         if self.rgb is None:
             return
         image = self.rgb.copy()

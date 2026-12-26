@@ -216,7 +216,7 @@ class Speeds(unittest.TestCase):
 
     def test_an_obstacle_that_is_removed_lets_it_go_on(self):
         approach = ap.Approach()
-        blocked = wall(0.3, 0.32, -0.5, 0.5)
+        blocked = wall(0.17, 0.19, -0.5, 0.5)
         for _ in range(10):
             command = approach.step(0.05, (1.0, 0.0), True, 0.0, blocked, 0.0)
         self.assertIn('Blocked', command.text)
@@ -270,7 +270,7 @@ class FakeNode:
         self.scan = None
         self.errors = []
 
-    def create_subscription(self, kind, topic, callback, qos):
+    def create_subscription(self, kind, topic, callback, qos, callback_group=None):
         if topic == '/scan':
             self.scan = callback
 

@@ -23,6 +23,7 @@ from jetauto_panel.drive.keyboard_mode import KeyboardMode
 from jetauto_panel.drive.spot_driver import SpotDriver
 from jetauto_panel.grip.put_here import PutHere
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
+from jetauto_panel.grip.drive_closer import DriveCloser
 from jetauto_panel.grip.grip_object import GripObject
 from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
@@ -134,8 +135,10 @@ class RobotApp:
         grip_object.on_text = lambda text: setattr(self.click_target_widget.status, 'object', text)
         self.click_target_widget.grip_object = grip_object
         # "Put down here": drive to the spot around obstacles and set the held object down there
-        put_here = PutHere(self.grip_widget, SpotDriver(self.drive_node, self.drive_widget,
-                           self.click_target_widget.follower, driver), self.click_target_widget.follower, looker)
+        spot_driver = SpotDriver(self.drive_node, self.drive_widget, self.click_target_widget.follower, driver)
+        # "Grip" of something out of reach drives there first
+        self.grip_widget.drive_closer = DriveCloser(self.grip_widget, spot_driver, self.click_target_widget.follower)
+        put_here = PutHere(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
         put_here.on_text = lambda text: setattr(self.click_target_widget.status, 'object', f'Put down here: {text}')
         self.click_target_widget.put_here = put_here
         self.grip_widget.stop_hooks.append(driver.stop)

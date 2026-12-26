@@ -33,7 +33,9 @@ grip, never a worse one.
 3. Missing depth ("shadow") at an edge is *undecided*: it can be object or background. **Color** decides, by
    comparing with the colors of this object and of its direct neighborhood.
    Color alone does not create an object, because glare and floor joints differ in color, too.
-4. Surfaces that are split by shadows are joined if color and depth fit together.
+4. Surfaces that are split by shadows are joined if color and depth fit together: their distances from the camera
+   differ by less than half the size of the first one, and never by more than 20 mm. Something that stands on the floor
+   therefore does not become part of it, even if the colors are close (example: `data/rope_mouse_scene`).
 
 ## B. What makes a good grip
 
@@ -66,7 +68,42 @@ object does not distort it.
    - **not grippable**: physically impossible, e.g. wider than the gripper opens, or no edge to hold on to
 4. If nothing stands out as an object, the best pair of edges in the image is returned, at most as "doubtful".
 
-Anything that moves the robot later must never use a grip that is rated "not grippable".
+## The rating does not stop a grip
+
+The rating only orders the candidates and colours them. Every grip is tried, also one rated "not grippable":
+
+- wider than the gripper opens: planned with the completely open gripper
+- flatter than the fingers can get beside it: the fingertips go as deep as the floor allows (3 mm above it)
+- a grip that fails is noticed by the fingers closing without resistance
+
+A surface that fills more than 30 % of the image (floor, table) is not chosen by "Grip Object".
+
+## Out of reach (`grip/drive_closer.py`)
+
+If the arm has no way to the grip from where the robot stands, "Grip", "Go above" and "Grip Object" first move the
+robot:
+
+1. The arm goes to the imaging position, if it is not there.
+2. If the object is more than 2 cm nearer than the spot the camera looks at, the robot backs off in a straight line,
+   provided the lidar sees the way free.
+3. The robot drives until the object is at that spot (around obstacles, as "Put down here").
+4. A new image is taken and the object nearest to the old place is planned again.
+
+This is tried once. STOP and a touched joystick end it.
+
+- [ ] Accepted on the robot: an object shown gray in the list is gripped after the robot has driven closer.
+
+## How deep the fingers go (`grip/plan.py`)
+
+The fingertips go down beside the object, never closer than 3 mm to what is beside it (the *drop* of rule B1).
+
+| Top between the fingers | Depth below the gripped surface |
+|---|---|
+| Flat or gently rounded (rises less than 0.4 mm per mm over the middle 60 % of the width) | as far as the gripper allows: until the palm is 5 mm above the object, about 45 - 50 mm |
+| Steep, or not measurable | at most 20 mm |
+
+If the arm cannot reach the deep position, a shallower one is taken. For wide grips the fingertips also stay far enough
+above the floor that closing on nothing does not press them into it.
 
 ## D. Known limits
 

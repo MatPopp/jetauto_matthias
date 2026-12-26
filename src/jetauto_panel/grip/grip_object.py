@@ -26,14 +26,19 @@ from jetauto_panel.arm.mover import Refused
 from jetauto_panel.grip.action import Action
 
 MAX_DISTANCE = 30.0          # mm between the clicked spot and the object
+BACKGROUND_SHARE = 0.3       # of the image: a surface larger than that is not an object to choose
 
 
 def nearest_object(labels, pixel, mm_per_pixel, max_mm=MAX_DISTANCE):
     """The object (index in `labels`: index + 1 per pixel, 0 = none) nearest to `pixel`.
 
+    Surfaces that fill more than BACKGROUND_SHARE of the image are left out.
     mm_per_pixel: {index: mm per pixel at that object} or a number. Returns (index, distance in mm) of the nearest
     one, or (None, None) if there is no object at all; the caller compares the distance with max_mm.
     """
+    # The floor or a table is found as an "object" too. It fills the image and would be "at" every clicked spot
+    background = np.nonzero(np.bincount(labels.ravel()) > BACKGROUND_SHARE * labels.size)[0]
+    labels = np.where(np.isin(labels, background), 0, labels)
     rows, cols = np.nonzero(labels)
     if not len(rows):
         return None, None
@@ -46,6 +51,29 @@ def nearest_object(labels, pixel, mm_per_pixel, max_mm=MAX_DISTANCE):
         if best is None or distance < best:
             best_index, best = int(index) - 1, distance
     return best_index, best
+
+
+def object_at(grip, follower, point):
+    """Index (in grip.plans) of the object at `point` (base_link) in the newest image of the grip widget."""
+    scene = grip.scene
+    labels = cv2.imread(os.path.join(scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
+    if labels is None:
+        raise Refused('The grip suggestion gave no object image (is grip/suggestion_node.py up to date?)')
+    size = (labels.shape[1], labels.shape[0])
+    pixel = tracking.project(point, grip.image_pulses, follower.K, size)
+    if pixel is None:
+        raise Refused('The clicked spot is behind the camera')
+    scale = {p.grip['object_index']: p.grip['depth'] / scene['fx'] for p in grip.plans}
+    found, distance = nearest_object(labels, pixel, scale)
+    if found is None:
+        raise Refused('No object in the image')
+    if distance > MAX_DISTANCE:
+        raise Refused(f'Nothing found at the clicked spot: the nearest object is {distance / 10:.0f} cm away '
+                      f'(more than {MAX_DISTANCE / 10:.0f} cm)')
+    for i, plan in enumerate(grip.plans):
+        if plan.grip['object_index'] == found:
+            return i
+    raise Refused('The object at the clicked spot has no grip')
 
 
 class GripObject(Action):
@@ -117,29 +145,11 @@ class GripObject(Action):
         grip.grip()
 
     def choose(self):
-        """Index (in grip.plans) of the object at the clicked spot. Raises Refused with the reason if there is none."""
-        grip, follower = self.grip, self.follower
+        """Index (in grip.plans) of the object at the clicked spot. Raises Refused with the reason if there is none.
+
+        It may be out of reach (plan.problem): "Grip" then drives closer first.
+        """
+        follower = self.follower
         if follower.target is None or follower.K is None or follower.pose is None:
             raise Refused('The place of the clicked spot is not known any more')
-        scene = grip.scene
-        labels = cv2.imread(os.path.join(scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
-        if labels is None:
-            raise Refused('The grip suggestion gave no object image (is grip/suggestion_node.py up to date?)')
-        point = follower.target.in_base(follower.pose)
-        size = (labels.shape[1], labels.shape[0])
-        pixel = tracking.project(point, grip.image_pulses, follower.K, size)
-        if pixel is None:
-            raise Refused('The clicked spot is behind the camera')
-        scale = {p.grip['object_index']: p.grip['depth'] / scene['fx'] for p in grip.plans}
-        found, distance = nearest_object(labels, pixel, scale)
-        if found is None:
-            raise Refused('No object in the image')
-        if distance > MAX_DISTANCE:
-            raise Refused(f'Nothing found at the clicked spot: the nearest object is {distance / 10:.0f} cm away '
-                          f'(more than {MAX_DISTANCE / 10:.0f} cm)')
-        for i, plan in enumerate(grip.plans):
-            if plan.grip['object_index'] == found:
-                if plan.problem:
-                    raise Refused(f'The object at the clicked spot cannot be gripped: {plan.problem}')
-                return i
-        raise Refused('The object at the clicked spot has no grip')
+        return object_at(self.grip, follower, follower.target.in_base(follower.pose))

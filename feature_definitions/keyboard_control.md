@@ -1,6 +1,6 @@
 # Keyboard control mode
 
-State: steps 1 to 6 are accepted on the robot.
+State: steps 1 to 7 are accepted on the robot.
 
 ## Purpose
 
@@ -15,6 +15,7 @@ in the manner of a first person shooter. It is switched on by a button and shows
 - Looking down far enough brings the gripper to the floor, so that objects can be gripped manually.
 - Q / E turn the arm (servo 1) left / right. 2 returns the view to the center.
 - Y closes and C opens the gripper at constant speed.
+- While Ctrl is held, the mouse moves the crosshair instead of the robot, without lag, to aim an action.
 - Velocity changes are smooth: the chassis accelerates from standstill to maximum speed in 1 s and stops in 0.5 s.
 - W, A, S and D act by the share of the last 0.5 s they were held (averaged in the browser). Tapping a key repeatedly
   gives a steady, lower speed. A held key reaches its full share after 0.5 s.
@@ -34,6 +35,7 @@ indicator shows ACTIVE, the camera tilt, the gripper opening and the held keys. 
 | Q / E | turn arm and camera left / right (servo 1) |
 | Y / C | close / open the gripper while held (1.5 s from open to closed) |
 | 2 | center the view: straight ahead and level, gripper unchanged |
+| Ctrl (held) | the mouse moves the crosshair, the robot stands, see below |
 | Space | stop all motion |
 | Esc | end the mode |
 
@@ -93,6 +95,21 @@ click beside the menu captures the pointer again. Esc leaves the keyboard mode.
 | Look Here | The arm keeps the camera on the object |
 | Put down now | As the "Put down" button: the object is set down at the same place relative to the robot where it was gripped |
 | Put down here | Drive to the spot and set the object down there, see below. Greyed out while nothing is held |
+| Put into / behind (planned) | Put the object into the container or behind the edge under the crosshair, see [put_into.md](put_into.md) |
+
+### Aiming with Ctrl
+
+The servos follow the mouse with a delay, which makes it hard to bring a small object exactly into the centre.
+
+- While Ctrl is held, mouse movement moves neither chassis nor arm. It moves the crosshair over the picture, without
+  delay. The crosshair starts where it is (the centre) and follows the movement; it does not jump to a mouse position.
+  It stays inside the picture.
+- Drive, arm and gripper keys have no effect meanwhile, and keys held when Ctrl is pressed are released: the robot
+  stands. A movement that is still under way is finished.
+- A right click opens the menu at the crosshair; the action is executed at that spot. "Put down now" has no spot.
+- Releasing Ctrl returns the crosshair to the centre. With the menu open it stays on the spot until the menu closes.
+- Ctrl+W closes a browser tab and cannot be suppressed by a page. While the keyboard control is on, the browser asks
+  before it closes or reloads the page.
 
 ### Hand-over
 
@@ -133,7 +150,8 @@ the same height above the floor as at gripping.
 ### Driving around obstacles (`drive/navigate.py`)
 
 - A path is searched on a 5 cm grid around the lidar points, twice a second. It keeps the robot's middle 23 cm from
-  them, so a gap has to be about 50 cm wide.
+  them, or 16 cm if there is no way otherwise (a gap of about 33 cm). It stops, or does not turn, only if the body
+  plus 1 cm would hit something.
 - Points are remembered for 4 s. The robot turns to where it goes and drives forwards, at most 0.15 m/s.
 - It gives up, keeping the object, if there is no free way for 3 s, if it gets no nearer for 15 s, if something stands
   at the spot, or without current lidar or odometry data. The reason is shown.
@@ -251,6 +269,18 @@ Test with free floor around the robot and a low-risk object.
 | Choose a spot on top of the box | Refused, the object stays in the gripper |
 | Press a drive key while it drives | The robot stops, the object stays held, keyboard control returns |
 | Choose "Put down here" in the context menu of the camera picture | Same behaviour for the clicked spot |
+
+### Step 7: Aiming with Ctrl
+
+- [x] accepted
+
+| Action | Expected result |
+|---|---|
+| Hold Ctrl, move the mouse | The crosshair moves with the mouse without lag, robot and arm do not move |
+| Release Ctrl | The crosshair is in the centre again, the mouse moves the robot |
+| Hold Ctrl, put the crosshair on an object beside the centre, right click, "Grip Object" | The robot grips that object |
+| The same with "Move Here" or "Put down here" | The action uses the spot under the crosshair |
+| Press W while Ctrl is held | Nothing moves |
 
 ## Assumptions
 

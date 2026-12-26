@@ -12,13 +12,15 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 
-NOT_GRIPPABLE = 'not grippable'
-
 
 @dataclass
 class PlanConfig:
     max_opening: float = 57.0
-    max_insertion: float = 20.0    # fingers go at most this far down beside the object
+    min_insertion: float = 1.5     # on something flat the fingers reach at least this far below its top, unless the floor is in the way
+    max_insertion: float = 20.0    # fingers go at most this far down beside an object with a steep top ...
+    flat_slope: float = 0.4        # ... flat or gently rounded (suggestion.top_slope): as deep as the gripper allows,
+    palm_gap: float = 5.0          # until the palm is this far above the object
+    insertion_step: float = 6.0    # if the arm cannot reach that deep: less, in these steps
     unknown_insertion: float = 8.0 # ... if the depth beside the object could not be measured
     bottom_gap: float = 3.0        # stay this far above the floor or whatever is beside the object
     hover_height: float = 30.0     # fingertips above the object before going down
@@ -51,7 +53,10 @@ def to_base(point, image_pulses):
 
 def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None, hint=True,
               wrist=None):
-    """grip: dict with point, angle, width, drop, rating, problems. image_pulses: servos 1 - 5 at the image.
+    """grip: dict with point, angle, width, drop, slope. image_pulses: servos 1 - 5 at the image.
+
+    Every grip is tried, whatever its rating: too wide or too flat only limits the values planned with. The only
+    reason against it (plan.problem) is that the arm has no way there.
 
     correction: added to every gripper position, found by comparing with the real arm.
     highest_z: top of the highest object in the image (base_link).
@@ -64,12 +69,7 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
     if wrist is not None:
         start[4] = wrist
     plan = GripPlan(grip, image_pulses=tuple(image_pulses), highest_z=highest_z)
-    if grip['rating'] == NOT_GRIPPABLE:
-        plan.problem = 'not grippable: ' + ', '.join(grip['problems'])
-        return plan
-    if grip['width'] > cfg.max_opening - 2:
-        plan.problem = f'too wide ({grip["width"]:.0f} mm)'
-        return plan
+    width = min(grip['width'], cfg.max_opening - 2)          # wider than the fingers: try it fully open
 
     top = to_base(grip['point'], image_pulses)
     angle = math.radians(grip['angle'])
@@ -79,35 +79,37 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
     plan.closing_deg = math.degrees(math.atan2(closing[1], closing[0])) % 180
     plan.top = tuple(top)
 
-    drop = grip['drop']
+    drop, slope = grip['drop'], grip.get('slope')
     if drop is None or math.isnan(drop):
-        insertion = cfg.unknown_insertion
+        insertions = [cfg.unknown_insertion]
     else:
-        insertion = min(cfg.max_insertion, drop - cfg.bottom_gap)
-    target = top.copy()
+        below = drop - cfg.bottom_gap                       # how far down the surroundings allow
+        usual = min(cfg.max_insertion, below)
+        insertions = [usual]
+        if slope is not None and slope <= cfg.flat_slope:   # flat top: the deeper, the better it holds
+            deepest_allowed = min(below, geo.tip_offset(width)[0] - geo.PALM_REACH - cfg.palm_gap)
+            insertions = list(np.arange(deepest_allowed, usual, -cfg.insertion_step)) + insertions
     # The fingertips move forward while closing. If the object is thinner than expected or missing, they must
     # not press on the floor: stay higher, as long as enough of the object remains between the fingers
     closed = geo.pulse_to_opening(geo.GRIPPER_CLOSED)
-    forward = geo.tip_offset(closed)[0] - geo.tip_offset(grip['width'])[0]
-    target[2] = max(top[2] - insertion, geo.FLOOR_Z + cfg.bottom_gap,
-                    min(top[2] - min(insertion, 6.0), geo.FLOOR_Z + forward + 1))
-    if target[2] > top[2] - 1.5:
-        plan.problem = 'too flat'
-        return plan
-    plan.target = tuple(target)
-
-    deepest = geo.tip_offset(grip['width'])[0] + target[2] - geo.FLOOR_Z
-    plan.close_pulse = min(geo.GRIPPER_CLOSED, geo.opening_to_pulse(geo.opening_for_reach(deepest)))
-
+    forward = geo.tip_offset(closed)[0] - geo.tip_offset(width)[0]
     hover_z = top[2] + cfg.hover_height
     if highest_z is not None:
         hover_z = max(hover_z, highest_z + cfg.others_gap)
     plan.hover_height = hover_z - top[2]
 
-    path, reason = _find_path(target, closing, grip['width'], hover_z, start, correction, cfg)
-    if path:
-        plan.path, plan.tilt = path
-        return plan
+    for insertion in insertions:                            # the deepest first that the arm can do
+        target = top.copy()
+        target[2] = max(top[2] - insertion, geo.FLOOR_Z + cfg.bottom_gap,
+                        min(top[2] - min(insertion, 6.0), geo.FLOOR_Z + forward + 1))
+        target[2] = max(min(target[2], top[2] - cfg.min_insertion), geo.FLOOR_Z + cfg.bottom_gap)
+        plan.target = tuple(target)
+        deepest = geo.tip_offset(width)[0] + target[2] - geo.FLOOR_Z
+        plan.close_pulse = min(geo.GRIPPER_CLOSED, geo.opening_to_pulse(geo.opening_for_reach(deepest)))
+        path, reason = _find_path(target, closing, width, hover_z, start, correction, cfg)
+        if path:
+            plan.path, plan.tilt = path
+            return plan
 
     # Tell in which direction the robot has to drive
     plan.problem = reason
@@ -117,7 +119,7 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
     for distance in range(10, 260, 10):
         for sign, word in ((-1, 'forward'), (1, 'back')):
             moved = target + np.array([sign * distance, 0, 0])
-            if _find_path(moved, closing, grip['width'], hover_z, start, correction, cfg)[0]:
+            if _find_path(moved, closing, width, hover_z, start, correction, cfg)[0]:
                 plan.problem = f'{reason}, drive about {distance / 10:.0f} cm {word} and take a new image'
                 return plan
     return plan
@@ -140,7 +142,7 @@ def plan_place(held, xy, correction=(0, 0, 0), config=None, closing_deg=None, wr
     plan = GripPlan(held.grip, top=(float(xy[0]), float(xy[1]), held.top[2]), target=tuple(target),
                     closing_deg=deg % 180, image_pulses=held.image_pulses, close_pulse=held.close_pulse,
                     hover_height=cfg.hover_height, highest_z=held.highest_z)
-    path, reason = _find_path(target, closing, held.grip['width'], hover_z, start, correction, cfg)
+    path, reason = _find_path(target, closing, min(held.grip['width'], cfg.max_opening - 2), hover_z, start, correction, cfg)
     if path:
         plan.path, plan.tilt = path
     else:

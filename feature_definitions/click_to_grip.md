@@ -10,6 +10,7 @@ thing and chooses what the robot should do with it:
 - **Look Here**: the arm aims the camera at it, the robot stays where it is.
 - **Move Here**: the robot drives there.
 - **Grip Object**: the robot drives there, ends up at the imaging position above the object, finds a grip and grips it.
+- **Put into / behind** (planned): the held object is put into the clicked container, see [put_into.md](put_into.md).
 
 While the robot drives, the camera keeps watching the object. The drive is controlled by the tracked object, not by a
 path planned once, so the robot corrects itself while it goes. When the image loses the object, odometry fills in.
@@ -164,7 +165,7 @@ chassis does not move below) and turns at the same time; the turn is spread so t
 half of the distance is done. Notes (as built): "Move Here" in the menu; the red button "STOP robot and arm" under the picture, "STOP arm" of the grip
 panel, a touch of a drive or arm joystick or slider, and a grip action all end it. It ends by itself when it has
 arrived (the arm gets 1.5 s to settle, then the arm and drive joysticks work again), when the lidar sees something in
-the way (it slows down from 1 m, stops with a 10 cm gap before a 5 cm margin around the body, and gives up after 1 s
+the way (it slows down in front of it, stops only if the body plus 1 cm would hit it, and gives up after 1 s
 of standing with the place of the obstacle in the message), when the object is not seen for 3 s, when camera image or
 odometry are older than 0.5 s, when the lidar is, or when the arm stops looking. Limits: 0.1 m/s (halved after the first trial), 0.35 m/s2, jerk
 1.5 m/s3; turning 0.3 rad/s. It never drives backwards (the lidar does not see behind): if the object is already
@@ -183,7 +184,7 @@ second, smooth ramp, final zero; the robot was not moved.
 What:
 - like step 6; on arrival the arm settles, then "Find grips" (capture service of `grip/suggestion_node.py`)
 - take the object nearest to the clicked one (at most about 3 cm away), then the existing "Grip" (`grip/grip_widget.py`)
-- if there is none, or only "not grippable": stop and say why, nothing is gripped
+- if there is none: stop and say why, nothing is gripped
 
 You check:
 - Click an object 0.5-1 m away and choose "Grip Object": at the end it is in the gripper and the message says so.
@@ -194,11 +195,12 @@ if the drive ends for any reason nothing else happens) -> the arm goes to the ex
 to stand still -> "Find grips" -> the object nearest to the clicked spot is chosen, using an object image that
 `grip/suggestion_node.py` now saves with every capture (`labels.png`; restart the node, an old node gives the message
 "no object image") and the clicked spot projected into the image, at most 3 cm from the object -> "Grip" of the grip
-panel. If nothing is within 3 cm ("Nothing found at the clicked spot: the nearest object is N cm away"), or the object
-cannot be gripped (the reason of the grip planning is shown), nothing is gripped. The result is shown in the status
+panel. If nothing is within 3 cm ("Nothing found at the clicked spot: the nearest object is N cm away"), nothing is
+gripped. The floor or a table (more than 30 % of the image) is not counted as an object. An object is tried whatever
+its rating; if it is out of reach, the robot drives closer first (`grip_conditions.md`). The result is shown in the status
 under the picture and in the grip panel. STOP buttons end every phase. Code: `src/jetauto_panel/grip/grip_object.py`; tested with the
 real grip widget on a simulated arm (`tests/test_grip_object.py`): grips the clicked one of two objects, also when the
-click is 2 cm beside it, refuses bare floor / not grippable / failed drive / old node.
+click is 2 cm beside it, drives closer if out of reach, refuses bare floor / failed drive / old node.
 
 ## Rules for all steps
 

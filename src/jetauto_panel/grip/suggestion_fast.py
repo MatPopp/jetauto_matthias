@@ -34,7 +34,7 @@ import cv2
 import numpy as np
 
 from jetauto_panel.grip.suggestion import (DOUBTFUL, GOOD, NOT_GRIPPABLE, Grip, GripConfig, GripResult, SceneObject, _nearest,
-                             _refine_with_color, _same_color, center_of_gravity, depth_frame, depth_noise,
+                             _refine_with_color, _same_color, center_of_gravity, depth_frame, depth_noise, top_slope,
                              draw_grips, edge_drops, find_surfaces, load_scene)
 
 _BIG = 10000
@@ -232,7 +232,7 @@ def find_objects(be, specs, depth, rgb, fx, cfg, frame, K):
         for j, b in enumerate(found):
             if i == j or group[i] == group[j]:
                 continue
-            if (masks[i][windows[j]][b.mask[windows[j]]].mean() > 0.6 and abs(a.depth - b.depth) < 0.5 * extents[i]
+            if (masks[i][windows[j]][b.mask[windows[j]]].mean() > 0.6 and abs(a.depth - b.depth) < min(0.5 * extents[i], cfg.join_step)
                     and _same_color(a, b, rgb)):
                 old, new = group[j], group[i]
                 group = [new if g == old else g for g in group]
@@ -656,7 +656,10 @@ def _suggest(be, rgb, depth, K, config):
         for obj, (cog, length, cut_off, grips) in zip(objects, results):
             obj.cog, obj.length, obj.cut_off = cog, length, cut_off
             found.append(grips)
-    return GripResult(objects, sorted([g for grips in found for g in grips], key=_rank))
+    grips = [g for of_one in found for g in of_one]
+    for grip in grips:
+        grip.slope = top_slope(depth, K, grip, objects[grip.object_index].mask)
+    return GripResult(objects, sorted(grips, key=_rank))
 
 
 def main(folder):

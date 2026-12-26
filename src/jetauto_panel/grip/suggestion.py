@@ -36,6 +36,7 @@ class GripConfig:
     step_noise_factor: float = 4.0    # ... and at least this many times the depth noise
     step_slope: float = 3.0           # ... and at least this steep (mm depth per mm sideways)
     reach: float = 12.0               # how far outside of an edge to look for the surroundings
+    join_step: float = 20.0           # surfaces farther apart in depth are never joined, however large they are
     min_pixels: int = 6               # fewer depth pixels than this cannot be told from noise
     max_objects: int = 20
     color_margin: float = 25.0        # how far color may extend an object into missing depth
@@ -92,6 +93,7 @@ class Grip:
     scores: dict                      # single score per rule
     rating: str
     problems: list = field(default_factory=list)
+    slope: float = math.nan           # how steeply the top rises between the fingers (mm per mm), see top_slope()
 
 
 @dataclass
@@ -292,7 +294,7 @@ def find_objects(rgb, depth, fx, cfg):
             if i == j or group[i] == group[j]:
                 continue
             extent = a.mm_per_px * max(np.ptp(np.flatnonzero(a.mask.any(0))), np.ptp(np.flatnonzero(a.mask.any(1))))
-            if (masks[i][b.mask].mean() > 0.6 and abs(a.depth - b.depth) < 0.5 * extent
+            if (masks[i][b.mask].mean() > 0.6 and abs(a.depth - b.depth) < min(0.5 * extent, cfg.join_step)
                     and _same_color(a, b, rgb)):
                 old, new = group[j], group[i]
                 group = [new if g == old else g for g in group]
@@ -554,6 +556,28 @@ def _pick_different(grips, obj, cfg):
 
 # ---------------------------------------------------------------- C: everything together
 
+def top_slope(depth, K, grip, mask):
+    """How steeply the surface of the object rises or falls between the fingers: 0 = flat, 1 = 45 degrees.
+
+    Looks at the middle 60 % of the width, across a finger's width (the edges of anything round are steep). nan if the
+    depth is missing for more than half of it.
+    """
+    mm = grip.depth / K[0, 0]                              # per pixel
+    c, s = math.cos(math.radians(grip.angle)), math.sin(math.radians(grip.angle))
+    along, across = np.meshgrid(np.arange(-0.3 * grip.width, 0.3 * grip.width + 1e-6, mm), np.arange(-3.3, 3.4, mm))
+    x = np.clip(np.round(grip.center[0] + (along * c - across * s) / mm).astype(int), 0, depth.shape[1] - 1)
+    y = np.clip(np.round(grip.center[1] + (along * s + across * c) / mm).astype(int), 0, depth.shape[0] - 1)
+    values, seen = depth[y, x].astype(float), (depth[y, x] > 0) & mask[y, x]
+    count = seen.sum(0)
+    columns = np.flatnonzero(count)
+    if columns.size < max(2, 0.5 * values.shape[1]):
+        return math.nan
+    ordered = np.sort(np.where(seen, values, np.inf), axis=0)          # the median of every column at once
+    line = (ordered[(count[columns] - 1) // 2, columns] + ordered[count[columns] // 2, columns]) / 2
+    low, high = np.percentile(line, (5, 95))
+    return float((high - low) / (0.6 * grip.width))
+
+
 def suggest_grips(rgb, depth, K, config=None):
     """rgb: BGR uint8, depth: mm (0 = no reading), aligned to rgb, K: 3x3 camera matrix."""
     cfg = config or GripConfig()
@@ -572,6 +596,8 @@ def suggest_grips(rgb, depth, K, config=None):
     for i, obj in enumerate(objects):
         center_of_gravity(obj, depth, cfg)
         grips += find_grips(obj, i, depth, K, noise, cfg)
+    for grip in grips:
+        grip.slope = top_slope(depth, K, grip, objects[grip.object_index].mask)
     return GripResult(objects, sorted(grips, key=_rank))
 
 

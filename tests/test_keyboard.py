@@ -97,9 +97,9 @@ class Page:
         self.send()
         time.sleep(seconds)
 
-    def choose(self, action):
+    def choose(self, action, **spot):
         self.keys = set()
-        self.choice = {'n': self.choice['n'] + 1, 'action': action, 'w': 640, 'h': 400}
+        self.choice = {'n': self.choice['n'] + 1, 'action': action, 'w': 640, 'h': 400, **spot}
         self.send()
 
     def tap(self, key):
@@ -253,7 +253,7 @@ class Mode(unittest.TestCase):
         page = self.page()
         page.hold('KeyW', seconds=0.8)
         page.connected = False
-        time.sleep(0.75)
+        time.sleep(1.1)                           # 0.3 s until it counts as silent, 0.5 s to brake
         self.assertEqual(self.drive.now, (0, 0, 0))
         page.connected = True
         time.sleep(0.4)
@@ -471,8 +471,9 @@ class Menu(unittest.TestCase):
         self.jobs = []
         self.looks = False
 
-        def actions(name, size):
+        def actions(name, size, spot):
             self.jobs.append(Job(name, size))
+            self.jobs[-1].spot = spot
             self.assertFalse(self.lock.locked(), 'the arm is free for the action')
             self.assertFalse(self.sticks.paused or self.joints.paused)
             self.assertEqual(self.drive.now, (0, 0, 0))
@@ -517,6 +518,18 @@ class Menu(unittest.TestCase):
         page.hold(seconds=0.5)
         self.assertEqual(len(self.jobs), 1)              # the same choice does not count twice
         self.choose(page, 'Move Here').done = True
+
+    def test_the_action_is_at_the_crosshair(self):
+        page = self.start()
+        for spot, expected in (({}, (320, 200)), ({'u': 100, 'v': 350}, (100, 350)), ({'u': -5, 'v': 900}, (0, 399))):
+            jobs = len(self.jobs)
+            page.choose('Move Here', **spot)
+            end = time.monotonic() + 3
+            while len(self.jobs) == jobs and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertEqual(self.jobs[-1].spot, expected)
+            self.jobs[-1].done = True
+            self.back()
 
     def test_a_drive_key_or_click_stops_the_action(self):
         page = self.start()

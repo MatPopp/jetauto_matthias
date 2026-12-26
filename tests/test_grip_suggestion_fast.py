@@ -10,10 +10,13 @@ import importlib.util
 import os
 import time
 import unittest
+from dataclasses import asdict
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from jetauto_panel.arm import geometry as geo  # noqa: E402
+from jetauto_panel.grip.plan import plan_grip  # noqa: E402
 from jetauto_panel.grip import suggestion as reference  # noqa: E402
 from jetauto_panel.grip import suggestion_fast as fast  # noqa: E402
 
@@ -41,6 +44,33 @@ def summary(result):
 
 
 class SameAsReference(unittest.TestCase):
+    def test_object_on_the_floor_is_not_joined_with_it(self):
+        """A striped rope mouse, 47 mm above the floor: it was taken for a part of the floor ("too flat")."""
+        rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'rope_mouse_scene'))
+        for suggest in (reference.suggest_grips, fast.suggest_grips):
+            result = suggest(rgb, depth, K)
+            mouse = [o for o in result.objects if o.mask[140, 320]]
+            self.assertEqual(len(mouse), 1)
+            self.assertLess(int(mouse[0].mask.sum()), 30000)                # not the floor
+            grips = [g for g in result.grips if result.objects[g.object_index] is mouse[0]]
+            self.assertEqual(grips[0].rating, reference.GOOD)
+            self.assertGreater(grips[0].drop, 25)
+
+    def test_flat_top_is_gripped_deep(self):
+        """The nose of the mouse slipped out: 20 mm down was not below its middle."""
+        rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'rope_mouse_slipped_scene'))
+        result = fast.suggest_grips(rgb, depth, K)
+        best = reference.suggest_grips(rgb, depth, K).grips[0]
+        self.assertAlmostEqual(result.grips[0].slope, best.slope, 3)
+        grip = next(g for g in result.grips if result.objects[g.object_index].mask[240, 305])
+        self.assertLess(grip.slope, 0.4)
+        imaging = [521, 361, 310, 72, 515]
+        deep = plan_grip(asdict(grip), imaging, hint=False)
+        shallow = plan_grip({**asdict(grip), 'slope': 0.8}, imaging, hint=False)
+        self.assertEqual((deep.problem, shallow.problem), ('', ''))
+        self.assertLess(deep.target[2], shallow.target[2] - 15)
+        self.assertGreater(deep.target[2], geo.FLOOR_Z + 2)
+
     def test_example_scene(self):
         rgb, depth, K = reference.load_scene(os.path.join(ROOT, 'data', 'example_scene'))
         a, b = reference.suggest_grips(rgb, depth, K), fast.suggest_grips(rgb, depth, K)

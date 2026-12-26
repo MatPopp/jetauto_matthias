@@ -4,7 +4,9 @@ A button opens a large picture with a crosshair in the middle, a click into it c
 captured, `report` is set 20 times per second and at every key press: JSON {run, keys, taps, drive, x, y, choice} or
 {run, end}; drive is, for W A S D, the share of the last 0.5 s the key was held, so that tapping gives a steady speed;
 a mouse button counts as the key "Click". A right click releases the pointer and opens a menu, the choice arrives as
-choice = {n: counts up, action, w, h: picture size in pixels}; the choice captures the pointer again. `run` is new with every capture.
+choice = {n: counts up, action, w, h: picture size in pixels, u, v: the crosshair in those pixels}; the choice captures
+the pointer again. `run` is new with every capture.
+While Ctrl is held, the mouse moves the crosshair instead: nothing is added to x, y and no drive key counts.
 Only the latest value reaches Python, so a short tap is counted (taps: key -> presses so far), as the mouse way adds up.
 Esc, another window or tab, or `state` with active = false for this run end it.
 """
@@ -30,7 +32,7 @@ class KeyboardControl(JSComponent):
     const KEYS = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Digit2", "Space"]
     // The keys for the gripper go by their letter: on a German keyboard Y is where Z is on an English one
     const LETTERS = { y: "Close", c: "Open" }
-    const HELP = "W A S D drive  ·  mouse turns and tilts  ·  Q / E turn the arm  ·  Y close / C open the gripper  ·  2 look ahead  ·  Space stop  ·  right click: actions  ·  Esc leave"
+    const HELP = "W A S D drive  ·  mouse turns and tilts  ·  Q / E turn the arm  ·  Y close / C open the gripper  ·  2 look ahead  ·  Space stop  ·  right click: actions  ·  hold Ctrl: move the crosshair  ·  Esc leave"
     const ACTIONS = ["Grip Object", "Move Here", "Look Here", "Put down now", "Put down here"]
     const DRIVE = ["KeyW", "KeyA", "KeyS", "KeyD"]
     const WINDOW = 500                 // ms the drive keys are averaged over
@@ -64,6 +66,29 @@ class KeyboardControl(JSComponent):
       root.append(open, screen)
 
       let run = null, timer = null, x = 0, y = 0, taps = {}
+      let aiming = false           // Ctrl is held: the mouse moves the crosshair
+      let aim = { x: 0, y: 0 }     // the crosshair from the middle of the picture, in screen pixels
+      // picture pixels per screen pixel; the picture keeps its shape inside its element
+      const size = () => ({ w: picture.naturalWidth || 640, h: picture.naturalHeight || 400 })
+      const zoom = () => Math.max(size().w / (picture.clientWidth || size().w), size().h / (picture.clientHeight || size().h))
+      function place(dx, dy) {     // moves the crosshair, not beyond the picture
+        const limit = (v, most) => Math.max(-most, Math.min(most, v))
+        aim = { x: limit(aim.x + dx, size().w / zoom() / 2), y: limit(aim.y + dy, size().h / zoom() / 2) }
+        cross.style.left = "calc(50% + " + aim.x + "px)"
+        cross.style.top = "calc(50% + " + aim.y + "px)"
+      }
+      function center() { aim = { x: 0, y: 0 }; place(0, 0) }
+      function setAiming(on) {
+        if (on === aiming) return
+        aiming = on
+        if (on) {                  // the robot stands while aiming (and Ctrl+W would close the tab)
+          held.clear()
+          presses = []
+          send()
+        } else if (!free) {        // with the menu open the crosshair stays on the chosen spot
+          center()
+        }
+      }
       let free = false             // the pointer is released on purpose (menu), the control goes on
       let choice = { n: 0 }
       let busy = false             // an action from the menu has the robot
@@ -85,11 +110,16 @@ class KeyboardControl(JSComponent):
         const wanted = picture.requestPointerLock()
         if (wanted && wanted.catch) wanted.catch(() => {})     // refused: a click into the picture tries again
       }
-      function closeMenu() { menu.style.display = "none" }
+      function closeMenu() {
+        menu.style.display = "none"
+        if (!aiming) center()
+      }
       function openMenu() {
         held.clear()                  // the robot stops
         presses = []
         free = true
+        menu.style.left = "calc(50% + " + (aim.x + 16) + "px)"
+        menu.style.top = "calc(50% + " + (aim.y + 16) + "px)"
         menu.style.display = "block"
         send()
         document.exitPointerLock()
@@ -111,7 +141,9 @@ class KeyboardControl(JSComponent):
         item.onclick = (event) => {
           event.stopPropagation()
           if (off() || !run) return
-          choice = { n: choice.n + 1, action: name, w: picture.naturalWidth, h: picture.naturalHeight }
+          const spot = (value, offset, most) => Math.round(Math.max(0, Math.min(most - 1, value / 2 + offset * zoom())))
+          choice = { n: choice.n + 1, action: name, w: picture.naturalWidth, h: picture.naturalHeight,
+                     u: spot(size().w, aim.x, size().w), v: spot(size().h, aim.y, size().h) }
           closeMenu()
           send()
           lock()
@@ -127,6 +159,7 @@ class KeyboardControl(JSComponent):
         held.clear()
         presses = []
         free = false
+        aiming = false
         closeMenu()
         if (document.pointerLockElement) document.exitPointerLock()
         say("Click into the picture to take control", false)
@@ -139,12 +172,14 @@ class KeyboardControl(JSComponent):
 
       function onKey(event) {
         if (run && free && event.key === "Escape") { shut(); return }
+        if (run && event.key === "Control") { setAiming(event.type === "keydown"); return }
         if (run && free) return        // the menu is open
         const name = LETTERS[event.key.toLowerCase()] || (KEYS.includes(event.code) ? event.code : null)
         if (!run || !name) return
         event.preventDefault()
         event.stopPropagation()
         const down = event.type === "keydown"
+        if (down && aiming) return
         if (down && event.repeat) return
         if (name === "Space") presses = []
         if (DRIVE.includes(name)) {
@@ -171,6 +206,11 @@ class KeyboardControl(JSComponent):
       function onMouse(event) {
         if (!run || !locked()) return
         const limit = (v) => Math.max(-200, Math.min(200, v))     // browsers sometimes report wild jumps
+        setAiming(event.ctrlKey)   // also if Ctrl was pressed or released while the menu was open
+        if (aiming) {
+          place(limit(event.movementX), limit(event.movementY))
+          return
+        }
         x += limit(event.movementX)
         y += limit(event.movementY)
       }
@@ -186,6 +226,8 @@ class KeyboardControl(JSComponent):
           busy = false
           held.clear()
           presses = []
+          aiming = false
+          center()
           say("Starting ...", false)
           send()
           timer = setInterval(send, 50)
@@ -195,11 +237,13 @@ class KeyboardControl(JSComponent):
       }
       const away = () => { if (run) shut() }
       const hidden = () => { if (document.hidden) away() }
+      // Ctrl+W closes the tab and cannot be prevented: the browser asks first while the control is on
+      const leaving = (event) => { if (run) { event.preventDefault(); event.returnValue = "" } }
 
       const listeners = [[window, "keydown", onKey], [window, "keyup", onKey], [document, "mousemove", onMouse],
                          [document, "mousedown", onButton],
                          [document, "pointerlockchange", onLock], [window, "blur", away], [window, "pagehide", away],
-                         [document, "visibilitychange", hidden]]
+                         [document, "visibilitychange", hidden], [window, "beforeunload", leaving]]
       for (const [target, name, f] of listeners) target.addEventListener(name, f, true)
 
       open.onclick = () => {

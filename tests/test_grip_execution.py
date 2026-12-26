@@ -75,10 +75,14 @@ class Planning(unittest.TestCase):
                 # Not even if there is nothing that stops the fingers
                 self.assertGreater(geo.tip_position(q, geo.pulse_to_opening(plan.close_pulse))[2], geo.FLOOR_Z - 0.5)
 
-    def test_refused(self):
-        self.assertIn('not grippable', plan_grip(grip_at(190, 0, 30, 30, rating='not grippable'), IMAGING).problem)
-        self.assertIn('wide', plan_grip(grip_at(190, 0, 30, 56), IMAGING).problem)
-        self.assertIn('flat', plan_grip(grip_at(190, 0, 2, 20), IMAGING).problem)
+    def test_every_grip_is_tried(self):
+        for grip in (grip_at(190, 0, 30, 30, rating='not grippable'), grip_at(190, 0, 30, 70), grip_at(190, 0, 2, 20)):
+            plan = plan_grip(grip, IMAGING)
+            self.assertEqual(plan.problem, '')
+            self.assertTrue(plan.path)
+            self.assertGreaterEqual(plan.target[2], geo.FLOOR_Z + 2.9)
+
+    def test_out_of_reach(self):
         far = plan_grip(grip_at(330, 0, 30, 30), IMAGING)
         self.assertIn('forward', far.problem)
         self.assertFalse(far.path)

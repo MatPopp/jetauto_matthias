@@ -58,8 +58,8 @@ class Limits:
     on_goal: float = 0.3             # a correction ends when this share of the tolerance is left
     too_close: float = 0.03          # m: object nearer than the goal by this much: it does not back up
     settle: float = 0.30             # s in the tolerance with speed 0 until arrived (longer than `delay`)
-    margin: float = 0.05             # m around the body that must stay free
-    stop_gap: float = 0.10           # m: it wants to stand this far before the margin
+    margin: float = 0.01             # m around the body that must stay free
+    stop_gap: float = 0.0            # m: it wants to stand this far before the margin
     ignore_radius: float = 0.18      # m around the object: lidar points there belong to the object
     blocked_time: float = 1.0        # s standing in front of an obstacle until it gives up
     lost_slow: float = 0.5           # speed factor while the object is not seen
@@ -106,6 +106,35 @@ def lidar_points(ranges, angle_min, angle_increment, range_min=0.1, range_max=4.
     return np.stack([LIDAR_POSITION - r * np.cos(a), -r * np.sin(a)], 1)
 
 
+def stopping_speed(free, limits):
+    """The speed (m/s) from which the robot still stops within `free` m, although it reacts late: the chassis after
+    `delay` and the speed ramp after about as long again."""
+    brake = 0.5 * limits.brake
+    late = brake * 2 * limits.delay
+    return math.sqrt(late * late + 2 * brake * max(0.0, free)) - late
+
+
+def to_body(points):
+    """Distance (m) of points (n, 2, base_link) to the body of the robot, 0 = inside it."""
+    f, b, h = FOOTPRINT['front'], FOOTPRINT['back'], FOOTPRINT['half_width']
+    return np.hypot(np.maximum(np.maximum(points[:, 0] - f, -b - points[:, 0]), 0.0),
+                    np.maximum(np.abs(points[:, 1]) - h, 0.0))
+
+
+def turn_is_free(points, angle, limits):
+    """Can the robot turn by `angle` (rad) without a corner getting within the margin around something?"""
+    points = np.asarray(points, float).reshape(-1, 2)
+    if not len(points):
+        return True
+    before = to_body(points)
+    for share in (0.25, 0.5, 0.75, 1.0):
+        c, s = math.cos(angle * share), math.sin(angle * share)
+        after = to_body(points @ np.array([[c, -s], [s, c]]))        # the points as seen after turning
+        if ((after < limits.margin) & (after < before - 1e-4)).any():
+            return False
+    return True
+
+
 def clearance(points, direction, ignore=None, limits=Limits(), reach=1.0):
     """How far (m) the robot can still move along `direction` before something touches the margin around its body.
 
@@ -120,9 +149,16 @@ def clearance(points, direction, ignore=None, limits=Limits(), reach=1.0):
     u = np.asarray(direction, float)
     u = u / max(1e-9, np.linalg.norm(u))
     f, b, h, m = FOOTPRINT['front'], FOOTPRINT['back'], FOOTPRINT['half_width'], limits.margin
-    for s in np.arange(0.0, reach + 1e-9, 0.02):
-        p = points - s * u
-        inside = (p[:, 0] > -b - m) & (p[:, 0] < f + m) & (np.abs(p[:, 1]) < h + m)
+    def within(p):
+        return (p[:, 0] > -b - m) & (p[:, 0] < f + m) & (np.abs(p[:, 1]) < h + m)
+
+    # What is within the margin already (a wall beside it) only blocks if this way leads towards it
+    near = within(points) & (to_body(points - 0.005 * u) >= to_body(points)) & (to_body(points) > 0)
+    points = points[~near]
+    if not len(points):
+        return reach, None
+    for s in np.arange(0.0, reach + 1e-9, 0.005):
+        inside = within(points - s * u)
         if inside.any():
             return float(s), tuple(points[np.argmax(inside)])
     return reach, None
@@ -200,6 +236,12 @@ class Approach:
         if not seen:
             speed *= L.lost_slow
             spin *= L.lost_slow
+        stuck = False
+        if spin:
+            others = np.asarray(points, float).reshape(-1, 2)
+            others = others[np.hypot(others[:, 0] - tx, others[:, 1] - ty) > L.ignore_radius]
+            if not turn_is_free(others, spin * 2 * L.delay, L):
+                spin, stuck = 0.0, speed == 0
         unit = (tx / distance, ty / distance)
         wanted = [speed * unit[0], speed * unit[1], spin]
 
@@ -207,9 +249,9 @@ class Approach:
         text = ''
         if speed > 0:
             free, hit = clearance(points, unit, (tx, ty), L)
-            allowed = math.sqrt(2 * L.brake * max(0.0, free - L.stop_gap))
+            allowed = stopping_speed(free - L.stop_gap, L)
             if free <= L.stop_gap or allowed < min(speed, L.v_min) * 0.5:
-                if free < 0.02:                    # touching the margin: stop at once
+                if free < 0.01:                    # touching the margin: stop at once
                     self.stop_axes()
                 wanted[0] = wanted[1] = 0.0
                 self.blocked += dt
@@ -223,6 +265,11 @@ class Approach:
                     scale = allowed / speed
                     wanted[0], wanted[1] = wanted[0] * scale, wanted[1] * scale
                     text = f'Slowing down: something is {free * 100:.0f} cm ahead'
+        elif stuck:
+            self.blocked += dt
+            text = 'Blocked: something is beside the robot, it cannot turn'
+            if self.blocked > L.blocked_time:
+                return self.end('Stopped: something is in the way of turning')
         else:
             self.blocked = 0.0
 

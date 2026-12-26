@@ -18,6 +18,7 @@ from helpers import FakeArm, FakeJoints, IMAGING, K, grip_at, pixel_of
 try:
     from jetauto_panel.grip import grip_widget as gw
     from jetauto_panel.grip import grip_object as go
+    from jetauto_panel.grip.drive_closer import DriveCloser
 except ImportError:
     gw = go = None
 
@@ -78,7 +79,7 @@ class FakeDriver:
 class Chain(unittest.TestCase):
     OBJECTS = ((190, 10, 29, 29), (200, -60, 25, 25))          # x, y, height, width: on the floor, base_link
 
-    def make(self, click, ratings=('good', 'good'), drive_ok=True, labels=True, arm=None):
+    def make(self, click, ratings=('good', 'good'), drive_ok=True, labels=True, arm=None, objects=None, closer=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         config = os.path.join(folder.name, 'config.json')
@@ -91,7 +92,7 @@ class Chain(unittest.TestCase):
         os.makedirs(scene_folder)
         cv2.imwrite(os.path.join(scene_folder, 'rgb.png'), np.zeros((400, 640, 3), np.uint8))
         grips, image = [], np.zeros((400, 640), np.uint16)
-        for i, ((x, y, height, width), rating) in enumerate(zip(self.OBJECTS, ratings)):
+        for i, ((x, y, height, width), rating) in enumerate(zip(objects or self.OBJECTS, ratings)):
             grip = grip_at(x, y, height, width, rating=rating)
             grip['object_index'] = i
             if rating == 'not grippable':
@@ -108,6 +109,8 @@ class Chain(unittest.TestCase):
         self.driver = FakeDriver()
         self.go = go.GripObject(self.w, self.driver, follower)
         self.go.SETTLE = 0.05
+        if closer:
+            closer(self, follower, scene_folder)
         self.texts = []
         self.go.on_text = self.texts.append
         self.go.start()
@@ -157,11 +160,36 @@ class Chain(unittest.TestCase):
         self.assertFalse(self.w.joints.paused)
         self.assertFalse(self.w.busy.locked())
 
-    def test_an_object_that_cannot_be_gripped(self):
+    def test_an_object_rated_not_grippable_is_tried(self):
         text = self.make((200, -60, geo.FLOOR_Z + 25), ratings=('good', 'not grippable'))
-        self.assertIn('cannot be gripped', text)
-        self.assertIn('too slippery', text)
-        self.assertIsNone(self.w.held)
+        self.assertIn('Holding', text, self.texts)
+        self.assertEqual(self.selected_object(), 1)
+
+    def test_drives_closer_if_out_of_reach(self):
+        drives = []
+
+        def closer(test, follower, folder):
+            def drive(spot, cancelled, say, object_there=False):
+                # 11 cm ahead: the object is now at x = 190, the next image shows it there
+                drives.append((spot, object_there))
+                follower.pose = ot.OdomPose(110, 0, 0)
+                image = np.zeros((400, 640), np.uint16)
+                u, v = pixel_of((190, 0, geo.FLOOR_Z + 29), IMAGING)
+                cv2.circle(image, (int(u), int(v)), 14, 1, -1)
+                cv2.imwrite(os.path.join(folder, 'labels.png'), image)
+                grip = grip_at(190, 0, 29, 29)
+                grip['object_index'] = 0
+                test.w.capture_client = FakeCapture({'folder': folder, 'fx': float(K[0, 0]), 'grips': [grip],
+                                                     'nearest_depth': None})
+                return True, 'Arrived'
+            test.w.drive_closer = DriveCloser(test.w, types.SimpleNamespace(drive=drive), follower)
+            test.w.drive_closer.SETTLE = 0.05
+
+        text = self.make((300, 0, geo.FLOOR_Z + 29), objects=((300, 0, 29, 29),), closer=closer)
+        self.assertIn('Holding', text, self.texts)
+        self.assertEqual(len(drives), 1)
+        np.testing.assert_allclose(drives[0][0], (0.30, 0.0), atol=0.005)
+        self.assertTrue(drives[0][1])
 
     def test_a_failed_drive_means_no_grip(self):
         text = self.make((190, 10, geo.FLOOR_Z + 29), drive_ok=False)

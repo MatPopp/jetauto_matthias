@@ -165,7 +165,8 @@ class GripSuggestionNode(Node):
             grips = []
             for grip in result.grips:
                 grip = asdict(grip)
-                grip['drop'] = None if math.isnan(grip['drop']) else grip['drop']
+                for key in ('drop', 'slope'):
+                    grip[key] = None if math.isnan(grip[key]) else grip[key]
                 grips.append(grip)
             # Highest point of every object, to pass above them
             depths = [float(np.percentile(depth[o.mask & (depth > 0)], 2)) for o in result.objects
