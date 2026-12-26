@@ -31,6 +31,7 @@ class Spot:
                                       # sloping plane (a slope alone is no spread), DEPTH only
     readings: int = 0                 # depth readings used / in the window
     window_size: int = 0
+    rim: object = None                # grip/container.py: Rim, or the NoRim that says why there is none; only if asked for
     camera_height: float = None       # mm above the floor, of the camera: tells how far the floor can be seen
 
     @property

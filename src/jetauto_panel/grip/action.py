@@ -34,12 +34,15 @@ class Action:
 
     def after_drive(self, ok, reason):
         """After a drive of the SpotDriver: raises Stopped or Refused if it failed, else waits until the robot stands."""
+        self.check_drive(ok, reason)
+        self.arrived_at = time.monotonic()
+        self.wait_until_still()
+
+    def check_drive(self, ok, reason):
         self.grip.mover.check_stop()
         if not ok:
             self.taken_over = reason == JOYSTICK
             raise Refused(f'{self.NOT_DONE}, the drive ended: {reason}')
-        self.arrived_at = time.monotonic()
-        self.wait_until_still()
 
     def wait_until_still(self):
         end = time.monotonic() + 3.0
@@ -58,10 +61,12 @@ class PutAction(Action):
     """Carries the held object to a spot: at once if the arm reaches it, else the robot drives there first while the
     camera stays on the spot. Runs as a grip action: STOP ends it, and nothing else can use the arm meanwhile.
 
-    A kind of putting brings NAME, DONE, check(spot) and plan(target).
+    A kind of putting brings NAME, DONE, check(spot) and plan(target), and what else it does in another way: place_of,
+    before_drive, approach, drive, release.
     """
     NAME = DONE = ''
     NOT_DONE = 'Not put down'
+    SEEN = 'seen enough'     # reason for ending the looker on the way, the drive goes on
 
     def __init__(self, grip_widget, driver, odometry, looker):
         super().__init__(odometry, grip_widget)
@@ -69,6 +74,10 @@ class PutAction(Action):
 
     def check(self, spot):
         """Raises Refused if the object cannot be put there."""
+
+    def place_of(self, spot):
+        """(x, y, z) in base_link that is kept in the odom frame and looked at on the way."""
+        return spot.point
 
     def plan(self, target):
         """GripPlan: the way to put it there, seen from where the robot stands now."""
@@ -81,7 +90,7 @@ class PutAction(Action):
         self.check(spot)
         if self.odometry.pose is None:
             raise Refused('No odometry')
-        target = tracking.Target(spot.point, self.odometry.pose)
+        target = tracking.Target(self.place_of(spot), self.odometry.pose)
         self.last_text, self.taken_over = '', False
         if not self.grip.run(self.NAME, lambda: self.work(target)):
             raise Refused('The arm is busy')
@@ -105,17 +114,32 @@ class PutAction(Action):
             raise Refused(f'Nothing to put down: {grip.empty_reason}')
         plan = self.plan(target)
         if plan.problem:
-            point = target.in_base(self.odometry.pose)
-            if math.hypot(point[0], point[1]) < 1000 * navigate.STAND:
-                raise Refused(f'The arm cannot put it there ({plan.problem}). Back off and try again')
-            self.after_drive(*self.look_and_drive(target))
+            self.before_drive(plan, target)
+            self.approach(target)
             grip.mover.started = False          # the arm has been moved by the looker
             grip.mover.start()
             plan = self.plan(target)
             if plan.problem:
                 raise Refused(f'Arrived, but the arm cannot put it there: {plan.problem}')
+        self.release(plan)
+
+    def before_drive(self, plan, target):
+        """Raises Refused if driving does not help."""
+        point = target.in_base(self.odometry.pose)
+        if math.hypot(point[0], point[1]) < 1000 * navigate.STAND:
+            raise Refused(f'The arm cannot put it there ({plan.problem}). Back off and try again')
+
+    def approach(self, target):
+        """Drives to where the arm reaches the target, or raises Refused."""
+        self.after_drive(*self.look_and_drive(target))
+
+    def drive(self, target, cancelled):
+        """Returns (arrived, reason)."""
+        return self.driver.drive(target.metres, cancelled, self.say)
+
+    def release(self, plan):
         self.say('Putting down ...')
-        grip.set_down(plan)
+        self.grip.set_down(plan)
 
     def look_and_drive(self, target):
         """Drives to the spot while the camera stays on it. Returns (arrived, reason)."""
@@ -123,10 +147,10 @@ class PutAction(Action):
         self.clear_the_way(target)
         on_end, ended = looker.on_end, []
         self.odometry.aim_at(target)            # the camera picture shows it, by odometry alone
-        looker.on_end = ended.append
+        looker.on_end = lambda reason: None if reason == self.SEEN else ended.append(reason)
         try:
             looker.start(inside_grip=True)
-            ok, reason = self.driver.drive(target.metres, lambda: grip.mover.stop_event.is_set() or bool(ended), self.say)
+            ok, reason = self.drive(target, lambda: grip.mover.stop_event.is_set() or bool(ended))
             if ended and not grip.mover.stop_event.is_set():
                 ok, reason = False, f'the arm stopped looking ({ended[0]})'
             return ok, reason

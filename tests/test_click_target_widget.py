@@ -236,7 +236,7 @@ class ClickOnTheImage(unittest.TestCase):
         self.assertAlmostEqual(calls[2].point[1], 40, delta=15)
 
     def test_menu_items(self):
-        self.assertEqual(self.w.camera.actions, ['Look Here', 'Move Here', 'Grip Object', 'Put down here'])
+        self.assertEqual(self.w.camera.actions, ['Look Here', 'Move Here', 'Grip Object', 'Put down here', 'Put into / behind'])
 
 
 @unittest.skipIf(ctw is None, 'ROS 2 is not sourced')

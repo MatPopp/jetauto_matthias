@@ -21,7 +21,9 @@ from jetauto_panel.drive.approach_driver import ApproachDriver
 from jetauto_panel.drive.keyboard_actions import KeyboardActions
 from jetauto_panel.drive.keyboard_mode import KeyboardMode
 from jetauto_panel.drive.spot_driver import SpotDriver
+from jetauto_panel.grip.plan import arm_and_object
 from jetauto_panel.grip.put_here import PutHere
+from jetauto_panel.grip.put_into import PutInto
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
 from jetauto_panel.grip.drive_closer import DriveCloser
 from jetauto_panel.grip.grip_object import GripObject
@@ -132,6 +134,7 @@ class RobotApp:
         # "Move Here": the robot drives to the object (STOP, joysticks, lidar and a watchdog end it)
         driver = ApproachDriver(self.arm_node, self.drive_node, self.drive_widget, self.click_target_widget.follower, looker)
         driver.on_text = lambda text: None
+        driver.arm_points = lambda pulses: arm_and_object(self.grip_widget.held, pulses)      # no obstacles for the lidar
         driver.on_end = lambda reason, ok: tell(('Move Here: ' if ok else 'Move Here stopped: ') + reason)
         self.click_target_widget.driver = driver
         # "Grip Object": drive there, find the grips, grip the clicked object
@@ -145,6 +148,10 @@ class RobotApp:
         put_here = PutHere(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
         put_here.on_text = lambda text: tell(f'{PutHere.NAME}: {text}')
         self.click_target_widget.put_here = put_here
+        # "Put into / behind": drive up to a container and over its rim
+        put_into = PutInto(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
+        put_into.on_text = lambda text: tell(f'{PutInto.NAME}: {text}')
+        self.click_target_widget.put_into = put_into
         self.grip_widget.stop_hooks.append(driver.stop)
         self.grip_widget.stop_hooks.append(looker.stop)
         self.grip_column = pn.Column(self.grip_image_panel, self.grip_widget.panel())
@@ -155,7 +162,8 @@ class RobotApp:
             arm_locked_for_driving=lambda: self.mapping.mode == '3D' and self.mapping.state != IDLE,
             busy_driving=lambda: driver.running, before=lambda: looker.stop('keyboard control'),
             floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand,
-            actions=KeyboardActions(self.click_target_widget, driver, grip_object, looker, self.grip_widget, put_here),
+            actions=KeyboardActions(self.click_target_widget, driver, grip_object, looker, self.grip_widget,
+                                    {PutHere.NAME: put_here, PutInto.NAME: put_into}),
             holding=lambda: self.grip_widget.held is not None,
             looking=lambda: looker.running, stop_looking=lambda: looker.stop('keyboard input', wait=False))
         self.grip_widget.stop_hooks.append(self.keyboard.end_manual)

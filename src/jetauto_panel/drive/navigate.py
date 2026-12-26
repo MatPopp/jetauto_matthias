@@ -1,11 +1,12 @@
-"""Speeds to get near a spot and face it, around obstacles ("Put down here"). Pure calculation: no ROS, nothing moves.
+"""Speeds to get near a spot and face it, around obstacles ("Put down here", "Put into / behind"). Pure calculation: no ROS, nothing moves.
 
     navigator = Navigator()
     command = navigator.step(dt, pose, spot, points, lidar_age, now)    # drive/approach.py: Command
 
 pose: (x, y, yaw) of the robot in the odom frame, spot: (x, y) there, points: lidar points (n, 2) in base_link; metres
 and radians. It arrives with the spot where the camera looks in the imaging position (approach.GOAL), so that the arm
-reaches it from there.
+reaches it from there. With `face` the spot is the place where the robot itself shall stand, looking in that direction; it turns while it drives,
+and `via` is a place it passes on the way without stopping.
 
 A path is searched on a grid around the obstacles (plan_path), again twice a second. The obstacles are whatever points
 are given; they are remembered for MEMORY seconds, so that they stay when the robot has turned away. A map could add its
@@ -93,12 +94,19 @@ class Navigator:
     PLAN = 0.5           # s between two path searches
     AHEAD = 0.15         # m: it heads for the point of the path this far ahead
     FINAL = 0.45         # m from the spot: straight at it, if the way is free
+    PASSED = 0.06        # m from `via` and
+    PASSED_ANGLE = 0.15  # rad from `face`: passed
     BLOCKED = 3.0        # s without a way until it gives up
     PROGRESS = 15.0      # s without getting 5 cm nearer (along the path) until it gives up
 
-    def __init__(self, limits=LIMITS, object_at=None):
-        """object_at: (x, y) in odom of an object the robot drives to; the lidar points of it are no obstacle."""
-        self.limits, self.object_at = limits, object_at
+    def __init__(self, limits=LIMITS, object_at=None, face=None, known=(), via=None):
+        """object_at: (x, y) in odom of an object the robot drives to; the lidar points of it are no obstacle.
+        face: yaw in odom to stand with, at the spot itself. known: (n, 2) obstacles in odom the lidar may not see,
+        until it has passed `via`: (x, y) in odom, None as soon as it is passed."""
+        self.via, self.hold = via, False              # hold: does not end, although it has arrived
+        self.limits, self.object_at, self.face = limits, object_at, face
+        self.known = np.asarray(known, float).reshape(-1, 2)
+        self.stand = STAND if face is None else 0.0
         self.x, self.y = ap.Axis(limits.a_max, limits.jerk), ap.Axis(limits.a_max, limits.jerk)
         self.w = ap.Axis(limits.aw_max, limits.jerk_w)
         self.seen = {}                # (cell x, cell y) in odom -> (point, time)
@@ -118,13 +126,20 @@ class Navigator:
         seen = np.array([v[0] for v in self.seen.values()]).reshape(-1, 2)
         if self.object_at is not None and len(seen):
             seen = seen[np.hypot(*(seen - self.object_at).T) >= SPOT_FREE]
-        return seen
+        return np.vstack([seen, self.known])
 
     def step(self, dt, pose, spot, points, lidar_age, now):
         L = self.limits
         if points is None or lidar_age > L.lidar_max_age:
             return self.end('Stopped: no current lidar data')
         pose, spot = np.asarray(pose, float), np.asarray(spot, float)
+        if self.via is not None and math.dist(self.via, pose[:2]) < self.PASSED and \
+                abs(wrap(self.face - pose[2])) < self.PASSED_ANGLE:
+            self.via, self.path, self.planned, self.known = None, None, -math.inf, self.known[:0]
+            self.best = math.inf
+        after = 0.0
+        if self.via is not None:
+            after, spot = math.dist(self.via, spot), np.asarray(self.via, float)
         target = to_base(spot, pose)[0]
         distance, bearing = float(np.hypot(*target)), math.atan2(target[1], target[0])
         if distance > ap.MAX_DISTANCE:
@@ -133,12 +148,14 @@ class Navigator:
         if len(obstacles) and np.hypot(*(obstacles - spot).T).min() < SPOT_FREE:
             return self.end('Stopped: something stands at the spot')
 
-        error, turn = distance - STAND, wrap(bearing - STAND_BEARING)
-        straight = distance < self.FINAL and self.free_line(pose[:2], spot, obstacles)
+        error = distance - self.stand
+        turn = wrap(bearing - STAND_BEARING) if self.face is None else wrap(self.face - pose[2])
+        straight = (distance < self.FINAL or self.face is not None) and \
+            self.free_line(pose[:2], spot, obstacles, TIGHT_RADIUS if self.face is None or abs(turn) < 0.2 else RADIUS)
         if now - self.planned >= self.PLAN:
             self.planned = now
-            self.path = plan_path(pose[:2], spot, obstacles) or \
-                plan_path(pose[:2], spot, obstacles, radius=TIGHT_RADIUS)
+            self.path = plan_path(pose[:2], spot, obstacles, self.stand) or \
+                plan_path(pose[:2], spot, obstacles, self.stand, TIGHT_RADIUS)
         if self.path is None and not straight and error > 0.03:
             self.blocked += dt
             self.settled = 0.0
@@ -158,7 +175,10 @@ class Navigator:
             if abs(turn) > 0.08:
                 spin = math.copysign(min(L.w_max, max(L.w_min, L.kp_w * abs(turn))), turn)
         else:
-            speed = max(L.v_min, min(L.v_max, L.kp_v * remaining, math.sqrt(2 * L.brake_v * remaining)))
+            to_go = remaining + after
+            if after and abs(turn) > self.PASSED_ANGLE:         # it has to stand right before it goes on
+                to_go = remaining
+            speed = max(L.v_min, min(L.v_max, L.kp_v * to_go, math.sqrt(2 * L.brake_v * to_go)))
             if straight:
                 heading, goal = turn, target
             else:
@@ -170,11 +190,11 @@ class Navigator:
             cannot_turn = spin != 0.0 and not ap.turn_is_free(obstacles_base(obstacles, pose), spin * 2 * L.delay, L)
             if cannot_turn:                                     # it drives sideways as well
                 spin = 0.0
-            if abs(heading) <= 0.5 or cannot_turn:              # first turn towards it, then drive
+            if abs(heading) <= 0.5 or cannot_turn or straight and self.face is not None:              # first turn towards it, then drive
                 unit = goal / max(1e-9, np.hypot(*goal))
                 velocity = [float(speed * unit[0]), float(speed * unit[1])]
 
-        text = f'Driving: {max(0.0, error) * 100:.0f} cm to go' + ('' if straight else ', around obstacles')
+        text = f'Driving: {(max(0.0, error) + after) * 100:.0f} cm to go' + ('' if straight else ', around obstacles')
         pushing = math.hypot(*velocity)
         if pushing > 0:
             free, hit = ap.clearance(obstacles_base(obstacles, pose), velocity, None, L)
@@ -196,7 +216,7 @@ class Navigator:
             spin = 0.0                                          # near enough: the arm turns there by itself
         if velocity == [0.0, 0.0] and spin == 0.0 and error <= 0.025:
             self.settled += dt
-            if self.settled >= L.settle:
+            if self.settled >= L.settle and not self.hold and self.via is None:
                 return self.end('Arrived', ok=True)
         else:
             self.settled = 0.0
@@ -216,15 +236,15 @@ class Navigator:
                 return point
         return path[-1]
 
-    def free_line(self, start, spot, obstacles):
-        """Can the robot go straight towards the spot until it stands before it?"""
+    def free_line(self, start, spot, obstacles, radius):
+        """Can the robot go straight towards the spot until it stands before it? Turning on the way needs RADIUS."""
         way = spot - start
-        length = max(0.0, float(np.hypot(*way)) - STAND)
+        length = max(0.0, float(np.hypot(*way)) - self.stand)
         if not len(obstacles) or length == 0.0:
             return True
         unit = way / np.hypot(*way)
         along = np.clip((obstacles - start) @ unit, 0.0, length)
-        return bool(np.hypot(*(obstacles - start - along[:, None] * unit).T).min() > TIGHT_RADIUS)
+        return bool(np.hypot(*(obstacles - start - along[:, None] * unit).T).min() > radius)
 
 
 def obstacles_base(obstacles, pose):

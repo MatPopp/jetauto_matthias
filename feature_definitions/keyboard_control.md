@@ -95,7 +95,7 @@ click beside the menu captures the pointer again. Esc leaves the keyboard mode.
 | Look Here | The arm keeps the camera on the object |
 | Put down now | As the "Put down" button: the object is set down at the same place relative to the robot where it was gripped |
 | Put down here | Drive to the spot and set the object down there, see below. Greyed out while nothing is held |
-| Put into / behind (planned) | Put the object into the container or behind the edge under the crosshair, see [put_into.md](put_into.md) |
+| Put into / behind | Put the object into the container or behind the edge under the crosshair, see [put_into.md](put_into.md) |
 
 ### Aiming with Ctrl
 

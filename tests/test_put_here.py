@@ -9,7 +9,7 @@ import numpy as np
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import Refused
 from jetauto_panel.drive import navigate
-from jetauto_panel.grip.plan import GripPlan, plan_place
+from jetauto_panel.grip.plan import GripPlan, arm_and_object, plan_place
 from jetauto_panel.grip.put_here import PutHere, check_spot
 from jetauto_panel.tracking import click_target
 from jetauto_panel.tracking import object_tracker as tracking
@@ -25,9 +25,9 @@ def box(x0, x1, y0, y1):
     return np.array([(x, y) for x in xs for y in (y0, y1)] + [(x, y) for x in (x0, x1) for y in ys])
 
 
-def drive(spot, obstacles=np.zeros((0, 2)), pose=(0.0, 0.0, 0.0), seconds=90):
+def drive(spot, obstacles=np.zeros((0, 2)), pose=(0.0, 0.0, 0.0), seconds=90, **how):
     """(command, poses, commands): the chassis follows 0.2 s late, the lidar sees 2.5 m."""
-    navigator, pose = navigate.Navigator(), np.array(pose, float)
+    navigator, pose = navigate.Navigator(**how), np.array(pose, float)
     poses, commands, late = [pose.copy()], [], [(0.0, 0.0, 0.0)] * 4
     for step in range(int(seconds / DT)):
         points = navigate.to_base(obstacles, pose) if len(obstacles) else obstacles
@@ -75,6 +75,31 @@ class Navigate(unittest.TestCase):
         command, poses, _ = drive((1.18, 0.0), wall)
         self.arrived(command, poses, (1.18, 0.0))
 
+    def test_to_a_place_facing_a_direction(self):
+        for place, yaw, start in (((1.0, 0.0), 0.0, (0.0, 0.0, 0.0)), ((0.8, 0.6), math.pi / 2, (0.0, 0.0, 0.0)),
+                                  ((-0.08, 0.0), 0.0, (0.0, 0.0, 0.0)), ((1.0, -0.5), -2.5, (0.0, 0.0, 1.0))):
+            command, poses, _ = drive(place, pose=start, face=yaw)
+            self.assertTrue(command.ok, command.text)
+            self.assertLess(math.dist(poses[-1][:2], place), 0.05, place)
+            self.assertLess(abs(navigate.wrap(poses[-1][2] - yaw)), 0.12, place)
+
+    def test_past_a_place_without_stopping(self):
+        for start in ((0.0, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, -0.4, 0.8)):
+            command, poses, commands = drive((0.9, 0.0), pose=start, face=0.0, via=(0.5, 0.0))
+            self.assertTrue(command.ok, command.text)
+            self.assertLess(math.dist(poses[-1][:2], (0.9, 0.0)), 0.05)
+            near = [p for p in poses if p[0] > 0.6]
+            self.assertLess(max(abs(p[1]) for p in near), 0.06, start)               # it comes straight
+            self.assertLess(max(abs(p[2]) for p in near), 0.2, start)
+        speeds = [math.hypot(*c[:2]) for c in drive((0.9, 0.0), face=0.0, via=(0.5, 0.0))[2]]
+        self.assertGreater(min(speeds[10:-15]), 0.08)
+
+    def test_around_a_container_the_lidar_does_not_see(self):
+        low = box(0.6, 0.8, -0.15, 0.15)
+        command, poses, _ = drive((1.3, 0.0), face=math.pi, known=low)        # its rim faces away from the robot
+        self.assertTrue(command.ok, command.text)
+        self.assertGreater(min(np.hypot(*(low - p[:2]).T).min() for p in poses), 0.15)
+
     def test_no_way(self):
         walls = np.vstack([box(0.5, 0.55, -1.5, 1.5), box(-1.5, 0.5, -1.5, -1.45), box(-1.5, 0.5, 1.45, 1.5),
                            box(-1.5, -1.45, -1.5, 1.5)])
@@ -95,6 +120,40 @@ def held():
     z = geo.FLOOR_Z
     return GripPlan({'width': 30.0}, top=(230.0, 0.0, z + 30), target=(230.0, 0.0, z + 15), closing_deg=90.0,
                     path=[list(IMAGING), list(IMAGING)], close_pulse=500)
+
+
+class OwnArm(unittest.TestCase):
+    """Lidar and servos read from the robot while it held a cube low in front of a bowl."""
+    PULSES = (504, 253, 376, 246, 127)
+    ARM = [(.247, -.019), (.253, -.016), (.254, -.013), (.257, -.010), (.262, -.007), (.252, -.003), (.253, 0), (.253, .006),
+           (.253, .010)]
+    ELSEWHERE = [(.485, -.249), (.495, -.237), (.253, .12), (.253, -.12), (.40, 0.0), (-.3, 0.0)]
+
+    def test_the_held_object_is_no_obstacle(self):
+        left = navigate.ap.without_arm(self.ARM + self.ELSEWHERE, arm_and_object(held(), self.PULSES))
+        np.testing.assert_allclose(left, self.ELSEWHERE)
+
+    def test_a_raised_arm_hides_nothing(self):
+        raised = arm_and_object(held(), (500, 620, 250, 200, 515))
+        self.assertEqual(len(navigate.ap.without_arm(self.ARM, raised)), len(self.ARM))
+
+    def test_nothing_there(self):
+        self.assertEqual(len(navigate.ap.without_arm([], arm_and_object(None, self.PULSES))), 0)
+
+    def test_a_low_object_does_not_block_the_way(self):
+        """It moves with the robot: without ignoring it, every place ahead is taken after a while."""
+        for ignore in (False, True):
+            navigator, pose, command = navigate.Navigator(), np.zeros(3), None
+            points = np.array(self.ARM)
+            if ignore:
+                points = navigate.ap.without_arm(points, arm_and_object(held(), self.PULSES))
+            for step in range(600):
+                command = navigator.step(DT, pose, (0.46, 0.0), points, 0.0, step * DT)
+                if command.done:
+                    break
+                c, s = math.cos(pose[2]), math.sin(pose[2])
+                pose += DT * np.array([c * command.vx - s * command.vy, s * command.vx + c * command.vy, command.wz])
+            self.assertEqual(command.ok, ignore, command.text)
 
 
 class Place(unittest.TestCase):

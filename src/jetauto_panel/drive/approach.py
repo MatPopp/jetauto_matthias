@@ -112,6 +112,24 @@ def without_robot(points):
     return points[(np.abs(points[:, 0]) > 0.15) | (np.abs(points[:, 1]) > 0.13)]
 
 
+LIDAR_HEIGHT = 107.0                 # mm: the plane of the lidar in base_link
+ARM_BAND = 40.0                      # mm above and below that plane: parts of the arm there may be seen,
+ARM_AROUND = 0.045                   # m around them lidar points are the arm's (it moves between scan and servo reading)
+
+
+def without_arm(points, arm):
+    """The lidar points (n, 2) that are not the robot's own arm or what it holds. arm: points (m, 3) on them, base_link, mm."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    seen = arm[np.abs(arm[:, 2] - LIDAR_HEIGHT) < ARM_BAND, :2] / 1000.0
+    if not len(seen) or not len(points):
+        return points
+    near = np.nonzero(np.hypot(*points.T) < np.hypot(*seen.T).max() + ARM_AROUND)[0]
+    apart = np.hypot(*(points[near, None] - seen[None]).transpose(2, 0, 1)).min(1) if len(near) else np.zeros(0)
+    keep = np.ones(len(points), bool)
+    keep[near[apart < ARM_AROUND]] = False
+    return points[keep]
+
+
 def stopping_speed(free, limits):
     """The speed (m/s) from which the robot still stops within `free` m, although it reacts late: the chassis after
     `delay` and the speed ramp after about as long again."""

@@ -20,6 +20,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
+from jetauto_panel.arm import geometry as geo
 from jetauto_panel.drive import approach as ap
 from jetauto_panel.drive.takeover import JOYSTICK, Takeover
 
@@ -36,6 +37,8 @@ class ApproachDriver(Takeover):
         self.follower, self.looker = follower, looker
         self.limits = limits or ap.Limits()
         self.points, self.scan_time = None, 0.0
+        self.arm_points = lambda pulses: geo.outline(pulses)      # (n, 3) on the arm and on what it holds
+        self.arm_before = None             # those at the previous scan
         self.on_text = lambda text: None
         self.on_end = lambda reason, ok: None
         self.after = None                  # one-time callback (reason, ok) of the drive that is running
@@ -49,7 +52,13 @@ class ApproachDriver(Takeover):
                                  callback_group=MutuallyExclusiveCallbackGroup())
 
     def on_scan(self, msg):
-        self.points = ap.lidar_points(msg.ranges, msg.angle_min, msg.angle_increment, max(msg.range_min, 0.1))
+        points = ap.lidar_points(msg.ranges, msg.angle_min, msg.angle_increment, max(msg.range_min, 0.1))
+        pulses = self.follower.pulses
+        if pulses is not None:             # a lowered arm hangs in front of the lidar
+            arm = self.arm_points(pulses)
+            points = ap.without_arm(points, arm if self.arm_before is None else np.vstack([arm, self.arm_before]))
+            self.arm_before = arm
+        self.points = points
         self.scan_time = time.monotonic()
 
     @property

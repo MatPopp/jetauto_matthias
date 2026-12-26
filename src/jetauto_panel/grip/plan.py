@@ -43,6 +43,10 @@ class GripPlan:
     image_pulses: tuple = ()       # to plan again later, e.g. to put the object down turned
     highest_z: float = None
     path: list = field(default_factory=list)   # servo positions 1 - 5: [above the object, grip]
+    way: list = field(default_factory=list)    # plan_put_into only: how to get above the opening,
+    inwards: float = 0.0                       # how far behind the front rim it is released (mm),
+    reaches_middle: bool = True                # and if that is as far as wanted
+    free: object = None                        # free(servos 1 - 5): is that away from the container?
 
 
 def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None, wrist=None):
@@ -130,6 +134,202 @@ def plan_place(held, xy, correction=(0, 0, 0), config=None, closing_deg=None, wr
     else:
         plan.problem = reason
     return plan
+
+
+@dataclass
+class PutIntoConfig:
+    tilts: tuple = tuple(range(0, 80, 5))
+    # (object and gripper above the rim while they pass it, away from it, from the bottom and from the walls on the way
+    # down). The next one only if the arm does not reach that high or deep
+    clearances: tuple = ((45.0, 15.0), (30.0, 12.0), (20.0, 10.0))
+    step: float = 10.0             # raster of places and heights that are tried
+    least_inside: float = 30.0     # tips at least this far behind the front rim
+    behind_rim: float = 20.0       # tips this far behind it are over the opening, if the arm is there already
+    behind_edge: float = 60.0      # without an opening: aim for this far behind the edge
+    tries: int = 4                 # so many places without a free way there, then it gives up
+    steep: float = 0.5             # mm of a lower release that one degree of tilt is worth
+
+
+def plan_put_into(held, rim, now, correction=(0, 0, 0), config=None, with_way=True):
+    """The way to put what was gripped with `held` (GripPlan) into the container (grip/container.py: Rim).
+
+    now: servos 1 - 5. plan.path: [above the opening, release], plan.way: from now to above the opening. The fingers
+    close at right angles to the rim, so the long side of the object is parallel to it and stays level when tilted.
+    plan.problem says why it cannot be done from where the robot stands. with_way=False: only if the arm reaches it.
+    """
+    cfg = config or PutIntoConfig()
+    for clearance in cfg.clearances:
+        plan = _plan_put_into(held, rim, now, correction, cfg, with_way, *clearance)
+        if not plan.problem:
+            break
+    return plan
+
+
+def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear):
+    now, correction = np.asarray(now, float), np.asarray(correction, float)
+    width = min(held.grip['width'], PlanConfig.max_opening - 2)
+    reach, floor_z = geo.tip_offset(width)[0], geo.FLOOR_Z + correction[2]
+    hangs = held.target[2] - geo.FLOOR_Z                         # the object stood on the floor when it was gripped
+    thing = _held_object(held, width, hangs)
+    # Everything the arm is sent to is shifted by the correction, so the rim is, too
+    rim_seen = rim
+    rim = rim.moved(shift=correction[:2])
+    lift = np.array([0, 0, correction[2]])
+
+    def free(q, above=clear, beside=clear):
+        points = np.concatenate([geo.outline(q), (thing @ geo.gripper_pose(q).T)[:, :3]]) - lift
+        return not geo.collision(q, reach, floor_z, 3.0, 3.0) and not rim.touches(points, beside, above)
+
+    closing = np.array([math.cos(rim.direction), math.sin(rim.direction), 0.0])
+    start = np.array(held.path[1], float)
+    start[4] = now[4]
+    plan = GripPlan(held.grip, top=held.top, close_pulse=held.close_pulse, image_pulses=held.image_pulses,
+                    highest_z=held.highest_z, closing_deg=math.degrees(rim.direction) % 180, free=lambda q: free(q, 5.0, 5.0))
+    sidewards = rim.sidewards()
+    middle = rim.opening / 2 if rim.opening else cfg.behind_edge
+    reason, ways, blocked = 'out of reach', None, 0
+    for inwards in np.arange(middle, min(middle, cfg.least_inside) - 1, -cfg.step):      # as far in as the arm reaches
+        xy = rim.place(inwards, sidewards)
+        found = []
+        for tilt in cfg.tilts:
+            solve = lambda z, near: geo.solve((*xy, z + lift[2]), closing, tilt, width, near)
+            above, z = None, geo.FLOOR_Z + rim.height + over_rim + 0.7 * hangs
+            for z in np.arange(z, z + 80, cfg.step):
+                q = solve(z, start)
+                if q is None:
+                    break
+                if free(q, over_rim):
+                    above = q
+                    break
+            if above is None:
+                continue
+            lowest, at = above, z
+            for z in np.arange(z - cfg.step, geo.FLOOR_Z, -cfg.step):
+                q = solve(z, lowest)
+                if q is None or not all(free(above + (q - above) * share) for share in np.linspace(0, 1, 6)[1:]):
+                    break
+                lowest, at = q, z
+            found.append((at + cfg.steep * tilt, tilt, above, lowest, at))
+        for _, tilt, above, lowest, at in sorted(found, key=lambda f: f[:2]):
+            way = []
+            if with_way:
+                if ways is None:
+                    high = geo.FLOOR_Z + rim.height + over_rim + 20 + hangs + lift[2]
+                    ways = _ways_up(now, width, high, free, start)
+                way = next((w + [above] for w in ways if _is_free(w[-1] if w else now, above, free, leaving=not w)), None)
+                if way is None:
+                    reason = 'no free way over the rim from here, raise the arm first'
+                    blocked += 1
+                    if blocked == cfg.tries:
+                        plan.problem = reason
+                        return plan
+                    continue
+            plan.path, plan.tilt, plan.way = [above, lowest], tilt, way
+            plan.target = (*rim_seen.place(inwards, sidewards), at)
+            plan.inwards, plan.reaches_middle = float(inwards), inwards == middle
+            return plan
+    plan.problem = reason
+    return plan
+
+
+def plan_let_go_here(held, rim, now, correction=(0, 0, 0), config=None):
+    """For an arm that has the object over the opening already, or behind the edge: lower it as far as possible and let go.
+    None if it is not there. Works where plan_put_into() finds nothing, because the arm needs no clearance to get there."""
+    cfg = config or PutIntoConfig()
+    now, correction = np.asarray(now, float), np.asarray(correction, float)
+    width = min(held.grip['width'], PlanConfig.max_opening - 2)
+    pose, tips = geo.gripper_pose(now), geo.tip_position(now, width) - correction
+    inwards, sidewards = rim.seen_at(tips[:2])
+    left, right = rim.ends
+    if inwards < cfg.behind_rim or rim.opening and inwards > rim.opening - cfg.behind_rim or \
+            left is not None and sidewards > left or right is not None and -sidewards > right or \
+            tips[2] - geo.FLOOR_Z < rim.height:
+        return None
+    yaw = -math.radians((500 - now[0]) * geo.DEG_PER_PULSE)
+    tilt = math.degrees(math.atan2(pose[0, 0] * math.cos(yaw) + pose[1, 0] * math.sin(yaw), -pose[2, 0]))
+    reach, clear, lift = geo.tip_offset(width)[0], cfg.clearances[-1][1], np.array([0, 0, correction[2]])
+    thing = _held_object(held, width, held.target[2] - geo.FLOOR_Z)
+    seen = rim.moved(shift=correction[:2])
+
+    def free(q):
+        points = np.concatenate([geo.outline(q), (thing @ geo.gripper_pose(q).T)[:, :3]]) - lift
+        return not geo.collision(q, reach, geo.FLOOR_Z + correction[2], 3.0, 3.0) and not seen.touches(points, clear, clear)
+
+    lowest = now
+    for z in np.arange(tips[2] - cfg.step, geo.FLOOR_Z, -cfg.step):
+        q = geo.solve((*(tips[:2] + correction[:2]), z + correction[2]), pose[:3, 1], tilt, width, lowest)
+        if q is None or not all(free(now + (q - now) * share) for share in np.linspace(0, 1, 6)[1:]):
+            break
+        lowest = q
+    return GripPlan(held.grip, top=held.top, target=tuple(geo.tip_position(lowest, width) - correction), tilt=tilt,
+                    close_pulse=held.close_pulse, image_pulses=held.image_pulses, highest_z=held.highest_z,
+                    path=[now, lowest], inwards=float(inwards), free=lambda q: True)
+
+
+SMALL = GripPlan({'width': 30.0}, top=(200.0, 0.0, geo.FLOOR_Z + 30), target=(200.0, 0.0, geo.FLOOR_Z + 15),
+                 path=[(500, 361, 310, 72, 500)] * 2)          # stands for the object as long as none is held
+
+
+def reach_of_rim(held, rim, now, correction=(0, 0, 0)):
+    """Text: can the arm put the held object (None: a small one) in, from here or at all?"""
+    thing = held or SMALL
+    if not plan_put_into(thing, rim, now, correction, with_way=False).problem:
+        return 'within reach of the arm'
+    if place_to_stand(thing, rim, now, correction) is None:
+        return TOO_HIGH
+    return 'within reach after driving there'
+
+
+TOO_HIGH = 'the arm does not get over it, wherever the robot stands'
+
+
+def place_to_stand(held, rim, now, correction=(0, 0, 0)):
+    """(distance, plan): so far (mm) before the rim the robot's middle has to stand, facing it. None: the arm does not
+    get over it from anywhere. The robot's front is 160 mm ahead of its middle."""
+    for clearance in PutIntoConfig.clearances:
+        for distance in (200.0, 180.0):
+            plan = plan_put_into(held, rim.ahead(distance), now, correction, PutIntoConfig(clearances=(clearance,)), False)
+            if not plan.problem:
+                return distance, plan
+    return None
+
+
+def arm_and_object(held, pulses):
+    """(n, 3) points in base_link on the arm and on the held object (None: nothing is held), for what the lidar sees of them."""
+    arm = geo.outline(pulses)
+    if held is None:
+        return arm
+    thing = _held_object(held, min(held.grip['width'], PlanConfig.max_opening - 2), held.target[2] - geo.FLOOR_Z, long=60.0)
+    return np.vstack([arm, (thing @ geo.gripper_pose(pulses).T)[:, :3]])
+
+
+def _held_object(held, width, hangs, long=25.0):
+    """The object as points in the gripper frame: a box around it, with some more if it was gripped at an angle."""
+    tip = geo.tip_offset(width)
+    slanted = hangs * math.sin(math.radians(abs(held.tilt)))
+    half, long = width / 2 + 5 + slanted, long + slanted          # it is often a bit wider than measured
+    back = min(max(0.0, held.top[2] - held.target[2]), tip[0] - geo.PALM_REACH)
+    return np.array([(tip[0] + a, b, tip[2] + c, 1.0) for a in np.linspace(-back, hangs, 5)
+                     for b in np.linspace(-half, half, 5) for c in np.linspace(-long, long, 5)])
+
+
+def _ways_up(now, opening, high, free, start):
+    """[[], [servo positions], ...]: free ways to somewhere from where the arm can go on over the rim. high: tips there."""
+    tip = geo.tip_position(now, opening)
+    yaw, closing = math.atan2(tip[1], tip[0] - 46.6), geo.gripper_pose(now)[:3, 1]
+    places = [_lift(now, opening, max(high, tip[2]))]                     # straight up, or up and back over the robot
+    for back in (180.0, 150.0, 120.0):
+        for tilt in (30, 50, 75):
+            places.append(geo.solve((46.6 + back * math.cos(yaw), back * math.sin(yaw), high), closing, tilt, opening, start))
+    return [[]] + [[q] for q in places if q is not None and _is_free(now, q, free, leaving=True)]
+
+
+def _is_free(a, b, free, leaving):
+    for share in np.linspace(0, 1, 13)[1:]:
+        near = 0.0 if leaving and share < 0.4 else 5.0           # it may stand close to the container already
+        if not free(a + (b - a) * share, near, near):
+            return False
+    return True
 
 
 def _find_path(target, closing, opening, hover_z, start, correction, cfg):

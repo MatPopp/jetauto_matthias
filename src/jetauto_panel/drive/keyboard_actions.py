@@ -1,6 +1,6 @@
 """The actions of the right-click menu in keyboard control: they act on the spot under the crosshair.
 
-    actions = KeyboardActions(click_widget, driver, grip_object, looker, grip_widget, put_here)
+    actions = KeyboardActions(click_widget, driver, grip_object, looker, grip_widget, {menu.PUT_HERE: put_here, ...})
     job = actions('Grip Object', (640, 400), (320, 200))      # starts it: picture size, spot in it
     job.running(), job.text(), job.abort(), job.result(), job.taken_over()
 
@@ -15,9 +15,10 @@ from jetauto_panel.tracking import menu
 
 
 class KeyboardActions:
-    def __init__(self, click_widget, driver, grip_object, looker, grip_widget, put_here):
+    def __init__(self, click_widget, driver, grip_object, looker, grip_widget, puts):
+        """puts: {name: PutAction} for menu.PUTS."""
         self.click, self.driver, self.grip_object = click_widget, driver, grip_object
-        self.looker, self.grip, self.put_here = looker, grip_widget, put_here
+        self.looker, self.grip, self.puts = looker, grip_widget, puts
 
     def __call__(self, name, size, spot):
         if name == menu.PUT_NOW:
@@ -26,7 +27,7 @@ class KeyboardActions:
             return Refusal('there is nothing in the gripper')
         if name == menu.GRIP and self.grip.held is not None:
             return Refusal('there is an object in the gripper, put it down first')
-        kind = {menu.MOVE: MoveHere, menu.GRIP: GripObject, menu.LOOK: LookHere, menu.PUT_HERE: PutDownHere}.get(name)
+        kind = {menu.MOVE: MoveHere, menu.GRIP: GripObject, menu.LOOK: LookHere, **dict.fromkeys(self.puts, PutAway)}.get(name)
         return Refusal(f'"{name}" is not available') if kind is None else kind(self, name, size, spot)
 
 
@@ -144,12 +145,12 @@ class LookHere(Clicked):
         return False
 
 
-class PutDownHere(Clicked):
+class PutAway(Clicked):
     """A PutAction (grip/action.py)."""
 
-    @property
-    def action(self):
-        return self.parts.put_here
+    def __init__(self, parts, name, *args):
+        self.action = parts.puts[name]
+        super().__init__(parts, name, *args)
 
     def forget(self):
         self.action.last_text, self.action.taken_over = '', False

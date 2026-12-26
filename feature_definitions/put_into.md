@@ -1,6 +1,6 @@
 # Put into / behind
 
-State: steps 0 and 1 are accepted.
+State: steps 0 and 1 are accepted. Steps 2 and 3 are built, not yet accepted.
 
 ## Goal and use case
 
@@ -68,30 +68,52 @@ forward for high rims. Highest fingertip position above the floor:
 | 45° | 26 cm | 24 cm | 20 cm |
 | 60° | 30 cm | 29 cm | 26 cm |
 
-The smallest tilt that works is used. Needed height of the tips: rim + how far the object hangs below the tips (known
-from gripping: height of the tips above the floor) + 2 cm. If no tilt works, the action is refused and nothing moves.
+The place comes first (the middle, else as far in as the arm reaches), then the tilt with the lowest release; 1° less tilt
+counts as much as 0.5 mm lower. Needed height of the tips: rim + how far the object hangs below the tips (known
+from gripping: height of the tips above the floor) + 4.5 cm (at least 2 cm). If no tilt works, the action is refused and nothing moves.
 
 The object is turned so that its long side is parallel to the rim (the fingers close forward / back). It then stays
 level when the gripper tilts, instead of one end swinging down onto the rim.
 
-### 3. Drive, second look, drive up
+Sideways the object goes in at the click, at least 6 cm away from an end of the rim that was seen, or in the middle of a
+narrow container.
 
-1. Drive around obstacles until the rim is 50 cm from the robot's centre, facing it (`drive/navigate.py`).
-2. **Second look.** The camera is tilted so that the rim is in the upper third of the image. The held object hangs in the
-   middle of the lower half, 9 to 25 cm from the camera, and does not cover it there.
-   - The rim is searched only within 6 cm of where the first measurement expects it, not from the click upwards.
-   - Readings nearer than the held object can reach are ignored.
-   - Three strips (left, middle, right) are used; hidden ones are left out.
-   - Not found: the first measurement is kept, and the message says so. More than 6 cm off: stop, the object is kept.
-3. Drive straight up to the rim, slowly, until the front is 1.5 cm before its nearest point. The container is no
-   obstacle for the lidar here, everything beside it still is.
+### 3. Drive up in one go
+
+If the arm reaches the container from where the robot stands, it does not drive. Otherwise it drives up without stopping:
+
+1. Around obstacles to a place 60 cm before the rim, turning on the way so that it passes there square to the rim
+   (`drive/navigate.py`, `face` and `via`). If the robot is nearer already, the place is at that distance, but at least 40 cm.
+   The measured container counts as an obstacle until then, because the lidar does not see low ones.
+2. **Second look** while it passes there, if the rim was more than 70 cm away when it was clicked. The camera is kept on a
+   point 4 cm below the rim, so that the held object, which hangs in the lower half of the image, does not cover it.
+   The robot's movement since the image was taken is taken into account.
+   - Not found: the first measurement is kept, and the message says so.
+   - More than 6 cm off: stop, the object is kept, the container has to be clicked again.
+   - Otherwise distance, height and direction are corrected. Opening and inside height stay as in the first measurement,
+     because from nearby the inside is often hidden.
+3. The arm is raised to where it will be above the opening while the robot drives on. The robot does not come nearer than
+   33 cm to the rim until that is done.
+4. It stops with the rim 20 cm ahead of its middle (4 cm before its front), or 18 cm if the arm only gets over it from there.
+   From the place on, the container is no obstacle for the lidar, what is in front of it still is.
 
 ### 4. Over the rim and back
 
-1. Lift to the needed height in front of the robot, while it stands at 50 cm.
-2. After driving up: forward over the rim, then down as low as possible. Limits: 1 cm above the inside height,
-   gripper and arm 1 cm away from the rim, reach of the arm.
-3. Open, and return the same way: up, back over the rim. Then the robot backs off 10 cm, so that the arm is free.
+1. After driving up, the arm is above the rim already. Without driving it goes there first.
+2. Forward over the rim, then down as low as possible. Limits: 1 cm above the inside height, reach of the arm, and the
+   clearance: 4.5 cm above the rim and 1.5 cm to the walls. If the arm does not reach that far: 3 and 1.2 cm, then 2 and 1 cm.
+   If there is no such way, but the arm holds the object over the opening already (tips at least 2 cm behind the front rim and
+   above it), it is lowered as far as possible and let go there. This happens at high containers: the arm is at the end of its
+   reach, and the robot stops up to 2.5 cm off.
+3. Open. As soon as the fingers are away from the object, back the same way. If the robot has driven, it backs off 10 cm
+   and the arm goes to the imaging position, otherwise the arm returns to where it was.
+
+The arm moves in one go through its waypoints and does not wait until it stands still. What it has to reach is checked
+continuously: the arm at the bottom, the fingers when opening.
+
+Gripper, camera, forearm and object are checked along every movement against the measured rim, flaps included, the
+seen inside height, the far rim and the ends of the rim. The arm starts from where it is; if it would have to pass through
+the container, it goes up first. If that is not possible either, the action is refused and the arm has to be raised by hand.
 
 The object is dropped where the arm does not reach down: about 20 cm in the tall box, nearly nothing in bowl and pan.
 
@@ -139,12 +161,14 @@ reaches it is added in step 2.
 
 - [ ] accepted
 
-What: over the rim, down, open, back. The robot is placed in front of the container by hand and does not drive.
+What: over the rim, down, open, back. The robot stands in front of the container and does not drive. The text of a click also
+says whether the arm reaches the container from here, after driving there, or not at all.
 
 | Action | Expected result |
 |---|---|
 | Bowl, small box, tall box, with a soft object | The object is inside, the rim is not touched |
-| A container that is too high | Refused, nothing moves |
+| A container that is too high | Refused with the reason, nothing moves |
+| STOP while the object is still held | The arm stops, the object stays in the gripper |
 
 ### Step 3: Drive there with the second look
 
@@ -165,7 +189,7 @@ What: the whole action in both menus (camera picture and keyboard control).
 | Spot, points in the robot's frame | `tracking/click_target.py`, `arm/geometry.py` |
 | Tilted gripper, free way | `grip/plan.py` (`_find_path`, `safe_way`), with the rim as an additional obstacle |
 | Sequence, STOP, reporting | `PutAction` in `grip/action.py`, shared with "Put down here" |
-| Driving | `drive()` and `straight()` in `drive/spot_driver.py` |
+| Driving | `drive_up()` and `straight()` in `drive/spot_driver.py` |
 | Both menus, hand-over from the keyboard | the table of actions, `drive/keyboard_actions.py` |
 
 ## Limitations and assumptions
@@ -173,5 +197,10 @@ What: the whole action in both menus (camera picture and keyboard control).
 - Dark, shiny or transparent rims may give no depth readings. The action is then refused.
 - A click on a raised flap: the flap counts as the rim (small box: 15 to 17 cm at its left flap, 11.5 cm beside it).
 - Low containers are below the lidar (about 13 cm). The robot then relies on the measured rim and odometry.
+- The size of the object along the rim is not measured. A long object can hit the side walls.
+- Things beside or in front of the container are not known to the arm.
+- The held object and the lowered arm hang in front of the lidar. Its points within 4.5 cm of where the arm and the object are
+  calculated to be are ignored, in all actions that drive. An obstacle exactly there is not noticed. The object is assumed
+  to be at most 12 cm long; a longer one can still block the drive.
 - The thresholds were tested on one scene only.
 - Container and robot stand on the same floor. The container does not move.

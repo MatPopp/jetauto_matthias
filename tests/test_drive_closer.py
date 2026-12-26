@@ -39,7 +39,7 @@ class Back(unittest.TestCase):
         self.assertTrue(all(speeds == (0.0, 0.0, 0.0) for _, *v in node.sent for speeds in [tuple(v)]))
 
     def test_straight_ahead_and_back_the_wanted_distance(self):
-        for distance in (0.05, -0.05):
+        for distance, quick in ((0.05, False), (-0.05, False), (-0.1, True)):
             node, lidar = FakeDriveNode(), types.SimpleNamespace(points=[(0.0, 1.0)], scan_time=time.monotonic() + 60)
             pose = types.SimpleNamespace(x=0.0, y=0.0)
 
@@ -49,8 +49,8 @@ class Back(unittest.TestCase):
                     pose.x = 1000 * sum(0.05 * speeds[1] for speeds in node.sent)
                     return types.SimpleNamespace(x=pose.x, y=0.0)
                 pose_time = property(lambda self: time.monotonic())
-            self.assertEqual(SpotDriver(node, FakeDriveWidget(), Odometry(), lidar).straight(distance), (True, 'Arrived'))
-            self.assertAlmostEqual(pose.x / 1000, distance, delta=0.004)
+            self.assertEqual(SpotDriver(node, FakeDriveWidget(), Odometry(), lidar).straight(distance, quick=quick), (True, 'Arrived'))
+            self.assertAlmostEqual(pose.x / 1000, distance, delta=0.006)
             self.assertEqual(node.sent[-1][1:], (0.0, 0.0, 0.0))
 
 

@@ -12,7 +12,7 @@ to both sides: a front rim is roughly horizontal, so the height most of them agr
 See feature_definitions/put_into.md. Lengths in mm, frame base_link (arm/geometry.py), heights above the floor.
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -27,6 +27,7 @@ SIDE = 120.0           # up to this far to both sides of the click
 AGREE = 12.0           # rims that differ by less have the same height
 NEAR = 150.0           # rims in the other columns belong to the same container up to this difference in distance
 HALF = 3               # a column is the median of this many pixels to both sides, too
+FRONT = 60.0           # what is further from the line of the front rim is not part of the front
 STRAIGHT = 10.0        # points this near to a line belong to it
 
 
@@ -44,11 +45,79 @@ class Rim:
     inside: float = None       # lowest height seen inside; None: only an edge
     on_inside: bool = False    # the click was on the inside, not on the front
     pixels: tuple = ()         # ((u, v), ...) of the front rim in the RGB image, from left to right
+    line: tuple = ()           # ((x, y, height), ...) of the front in all columns, flaps included, from left to right
+    ends: tuple = (None, None) # how far the rim goes on to the left and to the right of `point`, None: further than seen
 
     @property
     def distance(self):
         """From the middle of the robot, along the floor."""
         return math.hypot(*self.point)
+
+    def moved(self, turn=0.0, shift=(0.0, 0.0)):
+        """The same rim after turning everything by `turn` (rad) around the robot's middle and shifting it (mm)."""
+        c, s = math.cos(turn), math.sin(turn)
+        place = lambda x, y: (c * x - s * y + shift[0], s * x + c * y + shift[1])
+        return replace(self, point=place(*self.point), direction=self.direction + turn,
+                       line=tuple((*place(x, y), h) for x, y, h in self.line))
+
+    def ahead(self, distance):
+        """The same rim as if the robot stood `distance` before the place where the object goes in, facing it."""
+        turned = self.moved(-self.direction)
+        x, y = turned.place(0.0, turned.sidewards())
+        return turned.moved(shift=(distance - x, -y))
+
+    def corrected(self, seen):
+        """This rim, put where a second look has `seen` its front. From nearby the inside is often hidden, so opening,
+        inside height and ends stay as they were."""
+        turn = math.remainder(seen.direction - self.direction, 2 * math.pi)
+        if abs(turn) > math.radians(20):
+            turn = 0.0                                                   # too few points
+        higher = seen.height - self.height
+        turned = self.moved(turn)
+        rim = turned.moved(shift=(seen.point[0] - turned.point[0], seen.point[1] - turned.point[1]))
+        return replace(rim, height=seen.height, highest=self.highest + higher,
+                       line=tuple((x, y, h + higher) for x, y, h in rim.line))
+
+    def place(self, inwards, sidewards=0.0):
+        """(x, y) this far behind the front rim and to the left of the click."""
+        c, s = math.cos(self.direction), math.sin(self.direction)
+        return self.point[0] + c * inwards - s * sidewards, self.point[1] + s * inwards + c * sidewards
+
+    def seen_at(self, xy):
+        """(inwards, sidewards) of a place, the reverse of place()."""
+        c, s = math.cos(self.direction), math.sin(self.direction)
+        x, y = xy[0] - self.point[0], xy[1] - self.point[1]
+        return c * x + s * y, -s * x + c * y
+
+    def sidewards(self, margin=60.0):
+        """How far left of the click the object goes in: 0, or away from a near end of the rim, or the middle."""
+        left, right = self.ends
+        high = math.inf if left is None else left - margin
+        low = -math.inf if right is None else margin - right
+        return (left - right) / 2 if low > high else min(max(0.0, low), high)
+
+    def touches(self, points, beside=10.0, above=10.0):
+        """Is one of the points (n, 3; base_link) nearer to the container than this? Only what was seen is known.
+
+        In front of it is nothing. From the front rim on, everything below the rim is wall, except for the opening.
+        """
+        c, s = math.cos(self.direction), math.sin(self.direction)
+        x, y = points[:, 0] - self.point[0], points[:, 1] - self.point[1]
+        inwards, left, z = c * x + s * y, -s * x + c * y, points[:, 2] - geo.FLOOR_Z
+        line = np.array([(c * (a - self.point[0]) + s * (b - self.point[1]),
+                          -s * (a - self.point[0]) + c * (b - self.point[1]), h) for a, b, h in self.line])
+        line = line[np.argsort(line[:, 1])]
+        front, top = np.interp(left, line[:, 1], line[:, 0]), np.interp(left, line[:, 1], line[:, 2])
+        hit = (np.abs(inwards - front) < beside) & (z < top + above)
+        behind = inwards > front
+        hit |= behind & (z < (self.inside or 0.0) + above)
+        if self.opening:
+            low = z < self.height + above
+            hit |= low & (inwards > self.opening - np.maximum(front, 0) - beside)       # a round one is round at the back, too
+            for end, side in zip(self.ends, (left, -left)):
+                if end is not None:
+                    hit |= low & behind & (side > end - beside) & (side < end + 40)
+        return bool(hit.any())
 
 
 @dataclass
@@ -194,6 +263,15 @@ def find_rim(u, v, depth, K, pulses, image_size=None):
     rim = Rim(height=float(np.median([t.height for t in same])), highest=max(t.height for t in tops),
               point=tuple(float(p) for p in nearest.point), direction=direction, on_inside=nearest.on_inside,
               pixels=tuple((t.column / scale_u, t.row / scale_v) for t in same))
+    inwards = lambda t: abs((t.point - nearest.point) @ into)
+    rim.line = tuple((float(t.point[0]), float(t.point[1]), t.height) for t in tops if inwards(t) < FRONT)
+    # Does the rim end within the columns that were looked at?
+    front = [t for t in same if inwards(t) < FRONT / 2]
+    left = np.array([-into[1], into[0]])
+    if front[0].column > columns[0]:
+        rim.ends = float((front[0].point - nearest.point) @ left), None
+    if front[-1].column < columns[-1]:
+        rim.ends = rim.ends[0], float((nearest.point - front[-1].point) @ left)
     if deep:
         rim.opening = float(np.median([(t.far - t.point) @ into for t in deep]))
         rim.inside = float(np.median([t.inside for t in deep]))

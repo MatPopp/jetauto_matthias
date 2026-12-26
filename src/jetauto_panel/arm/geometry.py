@@ -86,6 +86,27 @@ def link_pose(pulses, joints):
     return t
 
 
+def _cross_matrix(axis):
+    x, y, z = np.asarray(axis, float) / np.linalg.norm(axis)
+    return np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+
+
+_AXES = [_cross_matrix(a) for _, a in _JOINT_FRAMES]
+_NUDGES = np.vstack([np.zeros(5), np.eye(5)])
+
+
+def _gripper_poses(pulses):
+    """gripper_pose() for many servo positions (n, 5) at once: (n, 4, 4). As fast as a single one."""
+    angles = np.radians((500 - pulses) * DEG_PER_PULSE)
+    t = np.broadcast_to(np.eye(4), (len(pulses), 4, 4))
+    for i, ((frame, _), k) in enumerate(zip(_JOINT_FRAMES, _AXES)):
+        turn = np.zeros((len(pulses), 4, 4))
+        turn[:, 3, 3] = 1.0
+        turn[:, :3, :3] = np.eye(3) + np.sin(angles[:, i, None, None]) * k + (1 - np.cos(angles[:, i, None, None])) * (k @ k)
+        t = t @ (frame @ turn)
+    return t @ _GRIPPER_FRAME
+
+
 def gripper_pose(pulses):
     return link_pose(pulses, 5) @ _GRIPPER_FRAME
 
@@ -156,15 +177,17 @@ def solve(position, closing, tilt_deg, opening, start):
     position, closing = np.asarray(position, float), np.asarray(closing, float)
     offset = tip_offset(opening)
 
-    def error(q):
-        pose = gripper_pose(q)
-        approach, close = pose[:3, 0], pose[:3, 1]
-        yaw = -math.radians((500 - q[0]) * DEG_PER_PULSE)
-        forward = np.array([math.cos(yaw), math.sin(yaw), 0.0])
+    def errors(q):
+        """At q and one step further with each of the servos: (6, 5)."""
+        q = q + _NUDGES
+        pose = _gripper_poses(q)
+        approach, close = pose[:, :3, 0], pose[:, :3, 1]
+        yaw = -np.radians((500 - q[:, 0]) * DEG_PER_PULSE)
+        forward = approach[:, 0] * np.cos(yaw) + approach[:, 1] * np.sin(yaw)
         side = np.cross(approach, closing)
-        return np.concatenate([pose[:3, :3] @ offset + pose[:3, 3] - position,
-                               [100 * (math.atan2(approach @ forward, -approach[2]) - math.radians(tilt_deg)),
-                                100 * float(close @ side) / max(1e-6, np.linalg.norm(side))]])
+        return np.column_stack([pose[:, :3, :3] @ offset + pose[:, :3, 3] - position,
+                                100 * (np.arctan2(forward, -approach[:, 2]) - math.radians(tilt_deg)),
+                                100 * (close * side).sum(1) / np.maximum(1e-6, np.linalg.norm(side, axis=1))])
 
     # Quick check: the wrist (joint 4) can be at most two link lengths away from the shoulder (joint 2)
     yaw = math.atan2(position[1], position[0] - _JOINTS[0][0][0])
@@ -174,15 +197,17 @@ def solve(position, closing, tilt_deg, opening, start):
 
     q = np.array(start, float)
     q[0] = 500 + math.degrees(yaw) / DEG_PER_PULSE
-    e = error(q)
+    all_errors = errors(q)
+    e = all_errors[0]
     for _ in range(30):
         if np.abs(e).max() < 0.05:
             break
-        jacobian = np.stack([(error(q + d) - e) for d in np.eye(5)], 1)
+        jacobian = (all_errors[1:] - e).T
         # damped, so that it stays calm near the limit of the reach
         step = np.linalg.solve(jacobian.T @ jacobian + 1e-3 * np.eye(5), -jacobian.T @ e)
         q = q + step * min(1.0, 60 / max(1e-9, np.abs(step).max()))
-        e = error(q)
+        all_errors = errors(q)
+        e = all_errors[0]
     if np.abs(e).max() > 0.5:
         return None
     # Half a turn of the gripper is the same grip. Take the one nearer to where servo 5 starts: the wrist
@@ -208,6 +233,31 @@ _FINGERS = np.concatenate([_corners((9, 83), (-48, 48), (-5, 8)),        # elbow
                            _corners((83, 90), (-39, 39), (-2, 5))])      # open fingertips
 # In the frame of the camera housing
 _HOUSING = _corners((-21, 0), (-38, 39), (-12, 11))
+
+
+_LINK_RADIUS = 25.0                   # of the arm between its joints, and of the servos there
+
+
+def _filled(corners, step=16.0):
+    """Points spread over a box, so that none of its parts passes unnoticed between two of them."""
+    low, high = corners[:, :3].min(0), corners[:, :3].max(0)
+    axes = [np.linspace(a, b, max(2, int(math.ceil((b - a) / step)) + 1)) for a, b in zip(low, high)]
+    return np.stack([*(g.ravel() for g in np.meshgrid(*axes)), np.ones(np.prod([len(a) for a in axes]))], 1)
+
+
+_HAND = np.concatenate([_filled(_PALM), _filled(_FINGERS[:8]), _filled(_FINGERS[8:]), _filled(_corners((90, 108), (-39, 39), (-2, 5)))])
+_HOUSING_FILLED = _filled(_HOUSING)
+
+
+def outline(pulses):
+    """(n, 3) points on the open gripper, the camera and the arm from joint 3 on: what may touch something ahead."""
+    gripper = gripper_pose(pulses)
+    joints = np.array([link_pose(pulses, n)[:3, 3] for n in (3, 4, 5)] + [gripper[:3, 3]])
+    line = np.concatenate([a + (b - a) * np.linspace(0, 1, 6)[:, None] for a, b in zip(joints, joints[1:])])
+    around = np.concatenate([line + _LINK_RADIUS * np.array(d) for d in
+                             ((0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))])
+    return np.concatenate([(_HAND @ gripper.T)[:, :3],
+                           (_HOUSING_FILLED @ (link_pose(pulses, 4) @ _CAMERA_HOUSING).T)[:, :3], around])
 
 
 def look_at(point, K, reference, start=None, weights=(0.0003, 0.01, 0.01, 0.002), pixel=None):

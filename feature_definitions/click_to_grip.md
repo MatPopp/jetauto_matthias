@@ -10,7 +10,7 @@ thing and chooses what the robot should do with it:
 - **Look Here**: the arm aims the camera at it, the robot stays where it is.
 - **Move Here**: the robot drives there.
 - **Grip Object**: the robot drives there, ends up at the imaging position above the object, finds a grip and grips it.
-- **Put into / behind** (planned): the held object is put into the clicked container, see [put_into.md](put_into.md).
+- **Put into / behind**: the held object is put into the clicked container, see [put_into.md](put_into.md).
 
 While the robot drives, the camera keeps watching the object. The drive is controlled by the tracked object, not by a
 path planned once, so the robot corrects itself while it goes. When the image loses the object, odometry fills in.

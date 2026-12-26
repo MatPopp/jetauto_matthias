@@ -207,11 +207,14 @@ class GripWidget:
     def floor_z(self):
         return geo.FLOOR_Z + self.config['correction_mm'][2]
 
-    def travel(self, goal, opening, exact=True):
+    def travel(self, goal, opening, exact=True, settle=True):
+        """exact: corrects the sagging. settle=False: does not even wait until the arm stands still."""
         way = safe_way(self.mover.arm, goal, self.config['imaging_pose'], opening, self.floor_z())
         if way is None:
             raise MotionError('No free way from here. Lift the arm with the joysticks first')
         self.mover.move_path(way)
+        if not settle:
+            return
         if exact:
             self.mover.settle()
         else:       # only until it stands still, the exact place does not matter
@@ -370,6 +373,15 @@ class GripWidget:
         if opening < 50:
             raise MotionError(f'The gripper opened only {opening:.0f} mm')
 
+    def release(self, seconds=1.0):
+        """Opens the gripper completely. Returns as soon as the fingers are away from the object, not when they are there."""
+        free = min(50.0, self.held_opening + 12.0)
+        self.let_go('the last object was already put down')
+        self.mover.move_gripper(geo.GRIPPER_OPEN)
+        end = time.monotonic() + seconds
+        while geo.pulse_to_opening(self.mover.read((GRIPPER,))[0]) < free and time.monotonic() < end:
+            self.mover.check_stop()
+
     def is_above(self, plan):
         return self.hovering is plan and np.abs(self.mover.arm - plan.path[0]).max() < 3
 
@@ -472,9 +484,7 @@ class GripWidget:
         self.move_above(plan)
         self.hovering = None
         self.go_down(plan)
-        self.let_go('the last object was already put down')
-        self.mover.move_gripper(geo.GRIPPER_OPEN)
-        self.mover.wait(0.3, 'the gripper to open')
+        self.release()
         self.go_up(plan)
         self.say(f'Put down at {plan.closing_deg:.0f}°.')
 

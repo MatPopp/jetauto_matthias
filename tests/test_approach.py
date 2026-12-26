@@ -305,6 +305,7 @@ class FakeFollower:
         self.lost_for = 0.0
         self.image_time = self.pose_time = time.monotonic()
         self.fresh = True
+        self.pulses = np.array([521.0, 361, 310, 72, 515])          # the imaging position
 
 
 @unittest.skipIf(approach_driver is None, 'ROS 2 is not sourced')

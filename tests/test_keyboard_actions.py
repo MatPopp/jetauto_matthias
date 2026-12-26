@@ -38,10 +38,12 @@ class Jobs(unittest.TestCase):
         self.grip_object = types.SimpleNamespace(phase='', last_text='', stop=stop('grip object'))
         self.looker = types.SimpleNamespace(stop=stop('looker'))
         self.put_here = types.SimpleNamespace(last_text='', taken_over=False)
+        self.put_into = types.SimpleNamespace(last_text='', taken_over=False)
         self.grip = types.SimpleNamespace(held=None, busy=threading.Lock(), halt=stop('halt'), put_down='the action',
                                           status=types.SimpleNamespace(object=''), run=self.run_grip)
         self.runs, self.free = [], True
-        self.actions = KeyboardActions(self.click, self.driver, self.grip_object, self.looker, self.grip, self.put_here)
+        self.actions = KeyboardActions(self.click, self.driver, self.grip_object, self.looker, self.grip,
+                                       {'Put down here': self.put_here, 'Put into / behind': self.put_into})
 
     def run_grip(self, name, action):
         self.runs.append((name, action))
@@ -55,7 +57,8 @@ class Jobs(unittest.TestCase):
         return job
 
     def test_the_spot_is_handed_on(self):
-        for held, name in ((None, 'Grip Object'), (None, 'Move Here'), (None, 'Look Here'), ('fish', 'Put down here')):
+        for held, name in ((None, 'Grip Object'), (None, 'Move Here'), (None, 'Look Here'), ('fish', 'Put down here'),
+                           ('fish', 'Put into / behind')):
             self.grip.held = held
             job = self.start(name)
             self.assertEqual(self.click.calls[-1], (name, 100, 50))
