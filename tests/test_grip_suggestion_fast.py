@@ -65,8 +65,8 @@ class SameAsReference(unittest.TestCase):
         grip = next(g for g in result.grips if result.objects[g.object_index].mask[240, 305])
         self.assertLess(grip.slope, 0.4)
         imaging = [521, 361, 310, 72, 515]
-        deep = plan_grip(asdict(grip), imaging, hint=False)
-        shallow = plan_grip({**asdict(grip), 'slope': 0.8}, imaging, hint=False)
+        deep = plan_grip(asdict(grip), imaging)
+        shallow = plan_grip({**asdict(grip), 'slope': 0.8}, imaging)
         self.assertEqual((deep.problem, shallow.problem), ('', ''))
         self.assertLess(deep.target[2], shallow.target[2] - 15)
         self.assertGreater(deep.target[2], geo.FLOOR_Z + 2)

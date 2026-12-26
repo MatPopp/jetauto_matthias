@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from jetauto_panel.arm.geometry import unproject
+
 GOOD, DOUBTFUL, NOT_GRIPPABLE = 'good', 'doubtful', 'not grippable'
 
 
@@ -519,7 +521,7 @@ def find_grips(obj, index, depth, K, noise, cfg):
             rating = (NOT_GRIPPABLE if impossible else
                       DOUBTFUL if broken or e['unmeasured'] or not obj.stands_out else GOOD)
             z = e['depth']
-            point = ((center[0] - K[0, 2]) * z / K[0, 0], (center[1] - K[1, 2]) * z / K[1, 1], z)
+            point = tuple(unproject(center[0], center[1], z, K).tolist())
             grips.append(Grip(index, (float(center[0]), float(center[1])), float(angle % 180), float(e['width']), z,
                               e['drop'], tuple(float(p) for p in point), total, e['scores'], rating, problems))
         return grips

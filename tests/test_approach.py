@@ -11,6 +11,8 @@ import numpy as np
 from jetauto_panel.drive import approach as ap
 from jetauto_panel.tracking import object_tracker as ot
 
+from helpers import FakeDriveNode, FakeDriveWidget
+
 
 def to_base(point, pose):
     c, s = math.cos(pose[2]), math.sin(pose[2])
@@ -276,26 +278,6 @@ class FakeNode:
 
     def get_logger(self):
         return types.SimpleNamespace(error=lambda text, **k: self.errors.append(text))
-
-
-class FakeDriveNode:
-    def __init__(self):
-        self.sent = []
-        self.listeners = []
-
-    def publish_velocity(self, x, y, w):
-        self.sent.append((time.monotonic(), x, y, w))
-
-
-class FakeDriveWidget:
-    def __init__(self):
-        self.paused, self.interrupt = False, None
-
-    def pause(self):
-        self.paused = True
-
-    def resume(self):
-        self.paused = False
 
 
 class FakeLooker:

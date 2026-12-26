@@ -34,7 +34,6 @@ class PlanConfig:
 class GripPlan:
     grip: dict
     problem: str = ''              # why it cannot be done, '' = it can
-    hint_missing: bool = False     # problem without the search for the direction to drive (plan_grip(hint=False))
     top: tuple = (0, 0, 0)         # gripped surface, base_link
     target: tuple = (0, 0, 0)      # fingertips when gripping, base_link, without the correction
     tilt: float = 0.0              # degrees
@@ -46,13 +45,7 @@ class GripPlan:
     path: list = field(default_factory=list)   # servo positions 1 - 5: [above the object, grip]
 
 
-def to_base(point, image_pulses):
-    pose = geo.camera_pose(image_pulses)
-    return pose[:3, :3] @ np.asarray(point, float) + pose[:3, 3]
-
-
-def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None, hint=True,
-              wrist=None):
+def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None, wrist=None):
     """grip: dict with point, angle, width, drop, slope. image_pulses: servos 1 - 5 at the image.
 
     Every grip is tried, whatever its rating: too wide or too flat only limits the values planned with. The only
@@ -61,7 +54,6 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
     correction: added to every gripper position, found by comparing with the real arm.
     highest_z: top of the highest object in the image (base_link).
     closing_deg: closing direction seen from above, in degrees (see GripPlan), default = as the grip needs it.
-    hint: if it cannot be reached, search in which direction to drive (takes a few 0.1 s), otherwise only say why.
     wrist: where servo 5 is now, default: as at the image. It turns from there by at most a quarter turn.
     """
     cfg = config or PlanConfig()
@@ -71,7 +63,7 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
     plan = GripPlan(grip, image_pulses=tuple(image_pulses), highest_z=highest_z)
     width = min(grip['width'], cfg.max_opening - 2)          # wider than the fingers: try it fully open
 
-    top = to_base(grip['point'], image_pulses)
+    top = geo.camera_to_base(grip['point'], image_pulses)
     angle = math.radians(grip['angle'])
     closing = geo.camera_pose(image_pulses)[:3, :3] @ np.array([math.cos(angle), math.sin(angle), 0.0])
     if closing_deg is not None:
@@ -111,17 +103,7 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
             plan.path, plan.tilt = path
             return plan
 
-    # Tell in which direction the robot has to drive
     plan.problem = reason
-    if not hint:
-        plan.hint_missing = True
-        return plan
-    for distance in range(10, 260, 10):
-        for sign, word in ((-1, 'forward'), (1, 'back')):
-            moved = target + np.array([sign * distance, 0, 0])
-            if _find_path(moved, closing, width, hover_z, start, correction, cfg)[0]:
-                plan.problem = f'{reason}, drive about {distance / 10:.0f} cm {word} and take a new image'
-                return plan
     return plan
 
 
@@ -179,6 +161,19 @@ def _find_path(target, closing, opening, hover_z, start, correction, cfg):
     return None, reason or 'out of reach'
 
 
+def way_is_free(start, goal, reach, floor_z, leaving=True, allowed=lambda q: True):
+    """Can the servos move evenly from start to goal without touching the floor or the robot?
+
+    reach: distance of the fingertips. leaving: the start may already be close to something and only has to get away.
+    """
+    for share in np.linspace(0, 1, 15)[1:]:
+        q = start + (goal - start) * share
+        margin = 0.0 if leaving and share < 0.4 else 3.0
+        if geo.collision(q, reach, floor_z, margin, margin) or not allowed(q):
+            return False
+    return True
+
+
 def safe_way(start, goal, imaging_pose, opening=0.0, floor_z=geo.FLOOR_Z):
     """Servo positions to go through from start to goal, or None if every way touches something.
 
@@ -191,13 +186,7 @@ def safe_way(start, goal, imaging_pose, opening=0.0, floor_z=geo.FLOOR_Z):
 
     def is_free(a, b, leaving):
         lowest = min(height(a), height(b)) - 10
-        for share in np.linspace(0, 1, 15)[1:]:
-            q = a + (b - a) * share
-            # The start may already be close to the floor, it only has to get away from there
-            margin = 0.0 if leaving and share < 0.4 else 3.0
-            if geo.collision(q, reach, floor_z, margin, margin) or height(q) < lowest:
-                return False
-        return True
+        return way_is_free(a, b, reach, floor_z, leaving, lambda q: height(q) >= lowest)
 
     start, goal, imaging_pose = (np.asarray(q, float) for q in (start, goal, imaging_pose))
     ways = [[goal], [imaging_pose, goal]]

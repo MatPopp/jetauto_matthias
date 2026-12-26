@@ -13,7 +13,8 @@ import numpy as np
 
 from helpers import FakeArm, FakeJoints, IMAGING, grip_at
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.grip.plan import plan_grip, safe_way, to_base
+from jetauto_panel.grip.plan import plan_grip, safe_way
+from jetauto_panel.grip.suggestion import load_scene
 
 try:
     from jetauto_panel.grip import grip_widget as gw
@@ -29,13 +30,10 @@ class Geometry(unittest.TestCase):
         np.testing.assert_allclose(geo.gripper_pose((520, 364, 317, 68, 515))[:3, 3], (176, 12, 224), atol=1)
 
     def test_floor_in_the_example_image(self):
-        import cv2
-        depth = cv2.imread(os.path.join(ROOT, 'data/example_scene/depth.png'), cv2.IMREAD_UNCHANGED).astype(float)
-        with open(os.path.join(ROOT, 'data/example_scene/camera_info.json')) as f:
-            k = json.load(f)['k']
+        _, depth, camera = load_scene(os.path.join(ROOT, 'data/example_scene'))
         for u, v in ((60, 350), (560, 350), (560, 300), (200, 330), (30, 300)):
             d = np.median(depth[v - 4:v + 5, u - 4:u + 5])
-            z = to_base(((u - k[2]) / k[0] * d, (v - k[5]) / k[4] * d, d), IMAGING)[2]
+            z = geo.camera_to_base(geo.unproject(u, v, d, camera), IMAGING)[2]
             self.assertAlmostEqual(z, geo.FLOOR_Z, delta=3, msg=f'pixel {u}, {v}')
 
     def test_solve(self):
@@ -84,7 +82,7 @@ class Planning(unittest.TestCase):
 
     def test_out_of_reach(self):
         far = plan_grip(grip_at(330, 0, 30, 30), IMAGING)
-        self.assertIn('forward', far.problem)
+        self.assertEqual(far.problem, 'out of reach')
         self.assertFalse(far.path)
 
     def test_wrist_turns_the_short_way(self):
@@ -99,15 +97,6 @@ class Planning(unittest.TestCase):
         # the same grip is reached the same way, whatever the wrist did before it
         plans = [plan_grip(grip_at(190, 10, 14, 14), np.array(IMAGING, float), (14, 6, 0)) for _ in range(2)]
         self.assertEqual(plans[0].path[0][4], plans[1].path[0][4])
-
-    def test_direction_hint_only_on_request(self):
-        grip = grip_at(330, 0, 30, 30)
-        quick = plan_grip(grip, IMAGING, hint=False)
-        self.assertTrue(quick.problem)
-        self.assertNotIn('forward', quick.problem)
-        self.assertTrue(quick.hint_missing)
-        self.assertIn('forward', plan_grip(grip, IMAGING).problem)
-        self.assertFalse(plan_grip(grip_at(190, 10, 29, 29), IMAGING, hint=False).hint_missing)
 
     def test_tall_neighbor(self):
         plan = plan_grip(grip_at(190, 10, 12, 12), IMAGING, highest_z=geo.FLOOR_Z + 50)

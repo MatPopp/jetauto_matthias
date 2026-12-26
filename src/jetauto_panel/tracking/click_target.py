@@ -71,9 +71,7 @@ def locate(u, v, depth, K, pulses, window=7, min_share=0.3, image_size=None):
     must have a reading, otherwise the depth is not believed.
     image_size: (width, height) of the RGB image, if the depth image is of another size.
     """
-    pose = geo.camera_pose(pulses)
-    rotation, origin = pose[:3, :3], pose[:3, 3]
-    ray = np.array([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], 1.0])     # z = 1 along the viewing direction
+    origin = geo.camera_to_base((0.0, 0.0, 0.0), pulses)
     spot = Spot((float(u), float(v)), NONE, window_size=window * window, camera_height=origin[2] - geo.FLOOR_Z)
 
     if depth is not None:
@@ -93,11 +91,11 @@ def locate(u, v, depth, K, pulses, window=7, min_share=0.3, image_size=None):
                 plane = np.c_[np.ones(readings.size), cols - cols.mean(), rows - rows.mean()]
                 deviation = readings - plane @ np.linalg.lstsq(plane, readings, rcond=None)[0]
             spot.spread = float((np.percentile(deviation, 90) - np.percentile(deviation, 10)) / 2)
-            spot.point = tuple(rotation @ (ray * z) + origin)
+            spot.point = tuple(geo.camera_to_base(geo.unproject(u, v, z, K), pulses))
             return spot
 
     # no reading: where does the line of sight meet the floor?
-    direction = rotation @ ray
+    direction = geo.camera_to_base(geo.unproject(u, v, 1.0, K), pulses) - origin
     if direction[2] < -1e-3:
         reach = (geo.FLOOR_Z - origin[2]) / direction[2]
         spot.source, spot.point = FLOOR, tuple(origin + direction * reach)

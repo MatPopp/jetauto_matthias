@@ -1,9 +1,13 @@
 """What driving closer to an object needs from the drivers: the object is no obstacle, and backing off."""
+import time
+import types
 import unittest
 
 import numpy as np
 
 from jetauto_panel.drive import navigate
+
+from helpers import FakeDriveNode, FakeDriveWidget
 
 try:
     from jetauto_panel.drive.spot_driver import SpotDriver
@@ -26,29 +30,28 @@ class Obstacles(unittest.TestCase):
 @unittest.skipIf(SpotDriver is None, 'ROS 2 is not sourced')
 class Back(unittest.TestCase):
     def test_refuses_if_something_is_behind(self):
-        sent = []
-
-        class Node:
-            def publish_velocity(self, *v):
-                sent.append(v)
-
-        class Widget:
-            interrupt = None
-
-            def pause(self):
-                pass
-
-            def resume(self):
-                pass
-
-        import time
-        import types
+        node = FakeDriveNode()
         odometry = types.SimpleNamespace(pose=types.SimpleNamespace(x=0.0, y=0.0), pose_time=time.monotonic())
         lidar = types.SimpleNamespace(points=[(-0.17, 0.0)], scan_time=time.monotonic())
-        ok, reason = SpotDriver(Node(), Widget(), odometry, lidar).back(0.05)
+        ok, reason = SpotDriver(node, FakeDriveWidget(), odometry, lidar).straight(-0.05)
         self.assertFalse(ok)
         self.assertIn('behind', reason)
-        self.assertTrue(all(v == (0.0, 0.0, 0.0) for v in sent))
+        self.assertTrue(all(speeds == (0.0, 0.0, 0.0) for _, *v in node.sent for speeds in [tuple(v)]))
+
+    def test_straight_ahead_and_back_the_wanted_distance(self):
+        for distance in (0.05, -0.05):
+            node, lidar = FakeDriveNode(), types.SimpleNamespace(points=[(0.0, 1.0)], scan_time=time.monotonic() + 60)
+            pose = types.SimpleNamespace(x=0.0, y=0.0)
+
+            class Odometry:                                  # perfect: moves as commanded
+                @property
+                def pose(self):
+                    pose.x = 1000 * sum(0.05 * speeds[1] for speeds in node.sent)
+                    return types.SimpleNamespace(x=pose.x, y=0.0)
+                pose_time = property(lambda self: time.monotonic())
+            self.assertEqual(SpotDriver(node, FakeDriveWidget(), Odometry(), lidar).straight(distance), (True, 'Arrived'))
+            self.assertAlmostEqual(pose.x / 1000, distance, delta=0.004)
+            self.assertEqual(node.sent[-1][1:], (0.0, 0.0, 0.0))
 
 
 if __name__ == '__main__':

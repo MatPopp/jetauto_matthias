@@ -194,7 +194,9 @@ the same height above the floor as at gripping.
 | `drive/keyboard_actions.py` | the actions of the right-click menu |
 | `drive/navigate.py`, `drive/spot_driver.py` | path around obstacles to a spot; the loop that drives it |
 | `drive/takeover.py` | joysticks, watchdog and final stop, shared with "Move Here" |
-| `grip/put_here.py`, `grip/action.py` | "Put down here"; what it shares with "Grip Object" |
+| `grip/put_here.py`, `grip/action.py` | "Put down here"; what carrying and gripping actions share |
+| `tracking/menu.py` | the names of the actions, for both menus |
+| `tests/test_keyboard_actions.py` | the actions of the menu with stand-ins |
 
 ## Verification steps
 

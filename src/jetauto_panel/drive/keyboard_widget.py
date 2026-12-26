@@ -4,12 +4,13 @@ import json
 import panel as pn
 
 from jetauto_panel.panels.keyboard_control.keyboard_control import KeyboardControl
+from jetauto_panel.tracking import menu
 
 
 class KeyboardWidget:
     def __init__(self, mode, picture_url):
         self.mode = mode
-        self.view = KeyboardControl(src=picture_url)
+        self.view = KeyboardControl(src=picture_url, actions=list(menu.KEYBOARD_MENU), needs_object=list(menu.PUTS))
         self.view.param.watch(self.on_report, 'report')
         self.sensitivity = pn.widgets.FloatSlider(name='Mouse sensitivity', start=0.2, end=3.0, step=0.1,
                                                   value=mode.sensitivity, width=250)

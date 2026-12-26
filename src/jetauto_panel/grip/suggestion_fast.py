@@ -33,6 +33,7 @@ from multiprocessing import shared_memory
 import cv2
 import numpy as np
 
+from jetauto_panel.arm.geometry import unproject
 from jetauto_panel.grip.suggestion import (DOUBTFUL, GOOD, NOT_GRIPPABLE, Grip, GripConfig, GripResult, SceneObject, _nearest,
                              _refine_with_color, _same_color, center_of_gravity, depth_frame, depth_noise, top_slope,
                              draw_grips, edge_drops, find_surfaces, load_scene)
@@ -609,10 +610,10 @@ def _make_grip(found, i, angle, obj, index, K, noise, cfg):
     if not obj.stands_out:
         problems.append('does not stand out from its surroundings')
     z, cx, cy = float(found['depth'][i]), float(found['cx'][i]), float(found['cy'][i])
-    point = ((cx - K[0, 2]) * z / K[0, 0], (cy - K[1, 2]) * z / K[1, 1], z)
+    point = tuple(unproject(cx, cy, z, K).tolist())
     rating = (GOOD, DOUBTFUL, NOT_GRIPPABLE)[int(found['rating'][i])]
     drop = float(found['drop'][i])
-    return Grip(index, (cx, cy), angle, width, z, drop, tuple(float(p) for p in point), float(found['total'][i]), s,
+    return Grip(index, (cx, cy), angle, width, z, drop, point, float(found['total'][i]), s,
                 rating, problems)
 
 

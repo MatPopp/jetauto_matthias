@@ -95,6 +95,29 @@ def camera_pose(pulses):
     return link_pose(pulses, 4) @ _CAMERA_FRAME
 
 
+def unproject(u, v, z, K):
+    """Point(s) of the image frame seen at pixel (u, v) in depth z. Numbers, or arrays of one shape: (..., 3)."""
+    return np.stack(np.broadcast_arrays((u - K[0, 2]) * z / K[0, 0], (v - K[1, 2]) * z / K[1, 1], np.asarray(z, float)), -1)
+
+
+def camera_to_base(points, pulses):
+    """Point(s) (..., 3) of the image frame in base_link, with the arm at `pulses`."""
+    pose = camera_pose(pulses)
+    return np.asarray(points, float) @ pose[:3, :3].T + pose[:3, 3]
+
+
+def _to_pixel(point, K):
+    return (K[0, 0] * point[0] / point[2] + K[0, 2], K[1, 1] * point[1] / point[2] + K[1, 2])
+
+
+def project(point, pulses, K):
+    """The pixel (u, v) where a point of base_link is seen with the arm at `pulses`, None if it is behind the camera.
+    The pixel may lie outside the image."""
+    pose = camera_pose(pulses)
+    in_camera = pose[:3, :3].T @ (np.asarray(point, float) - pose[:3, 3])
+    return None if in_camera[2] < 50.0 else _to_pixel(in_camera, K)
+
+
 def opening_to_pulse(mm):
     return int(round(float(np.interp(-mm, [-v for v in _OPENING_MM], _OPENING_PULSE))))
 
@@ -221,7 +244,7 @@ def _look_at(point, K, reference, start, weights, pixel):
         pose = camera_pose(np.concatenate([q, [500.0]]))
         c = pose[:3, :3].T @ (point - pose[:3, 3])
         length = np.linalg.norm(c)
-        aim = np.array([(wanted[0] - K[0, 2]) / K[0, 0], (wanted[1] - K[1, 2]) / K[1, 1], 1.0])
+        aim = unproject(wanted[0], wanted[1], 1.0, K)
         aim /= np.linalg.norm(aim)
         # direction error as a vector difference: also defined behind the camera
         return np.concatenate([1000 * (c / max(length, 1e-9) - aim)[:2], w * (q - reference)])
@@ -238,8 +261,7 @@ def _look_at(point, K, reference, start, weights, pixel):
     c = pose[:3, :3].T @ (point - pose[:3, 3])
     if c[2] < 1.0:
         return q, float('inf')
-    shown = np.array([K[0, 0] * c[0] / c[2] + K[0, 2], K[1, 1] * c[1] / c[2] + K[1, 2]])
-    return q, float(np.linalg.norm(shown - wanted))
+    return q, float(np.linalg.norm(np.array(_to_pixel(c, K)) - wanted))
 
 
 def collision(pulses, tip_reach=None, floor_z=FLOOR_Z, floor_margin=3.0, chassis_margin=5.0):

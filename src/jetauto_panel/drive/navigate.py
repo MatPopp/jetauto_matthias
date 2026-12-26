@@ -112,9 +112,7 @@ class Navigator:
         return ap.Command(0.0, 0.0, 0.0, text, True, ok)
 
     def obstacles(self, pose, points, now):
-        points = np.asarray(points, float).reshape(-1, 2)
-        points = points[(np.abs(points[:, 0]) > 0.15) | (np.abs(points[:, 1]) > 0.13)]     # not the robot itself
-        for point in to_odom(points, pose):
+        for point in to_odom(ap.without_robot(points), pose):
             self.seen[tuple(np.round(point / CELL).astype(int))] = (point, now)
         self.seen = {k: v for k, v in self.seen.items() if now - v[1] <= MEMORY}
         seen = np.array([v[0] for v in self.seen.values()]).reshape(-1, 2)

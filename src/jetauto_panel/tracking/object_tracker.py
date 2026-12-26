@@ -15,7 +15,6 @@ import math
 from dataclasses import dataclass
 
 import cv2
-import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 
@@ -51,18 +50,6 @@ def odom_to_base(point, pose):
     return (c * dx + s * dy, -s * dx + c * dy, point[2])
 
 
-def project(point, pulses, K, image_size):
-    """The pixel (u, v) where a point of base_link (mm) is seen with the arm at `pulses`.
-
-    None if the point is behind the camera. The pixel may lie outside the image: check with `inside`.
-    """
-    pose = geo.camera_pose(pulses)
-    in_camera = pose[:3, :3].T @ (np.asarray(point, float) - pose[:3, 3])
-    if in_camera[2] < 50.0:
-        return None
-    return (K[0, 0] * in_camera[0] / in_camera[2] + K[0, 2], K[1, 1] * in_camera[1] / in_camera[2] + K[1, 2])
-
-
 def inside(pixel, image_size, margin=0):
     return pixel is not None and margin <= pixel[0] < image_size[0] - margin and margin <= pixel[1] < image_size[1] - margin
 
@@ -73,12 +60,17 @@ class Target:
     def __init__(self, point_base, pose):
         self.point = base_to_odom(point_base, pose)
 
+    @property
+    def metres(self):
+        """(x, y) in the odom frame, as the drivers want it."""
+        return self.point[0] / 1000.0, self.point[1] / 1000.0
+
     def in_base(self, pose):
         return odom_to_base(self.point, pose)
 
     def predict(self, pose, pulses, K, image_size):
         """Pixel where the object should be, or None if it is behind the camera."""
-        return project(self.in_base(pose), pulses, K, image_size)
+        return geo.project(self.in_base(pose), pulses, K)
 
     def move_towards(self, point_base, pose, share=0.3, max_jump=80.0):
         """Corrects the position with a new measurement; a jump of more than max_jump mm is not believed."""

@@ -122,24 +122,24 @@ class RobotApp:
         # "Look Here": the arm keeps the camera on the clicked object, ends with STOP, grip actions or arm input
         looker = ArmLooker(self.arm_node, self.joints_widget, self.click_target_widget.follower,
                            self.grip_widget.config['imaging_pose'], self.grip_widget)
-        looker.on_end = lambda reason: setattr(self.click_target_widget.status, 'object', f'arm stopped looking: {reason}')
+        tell = lambda text: setattr(self.click_target_widget.status, 'object', text)
+        looker.on_end = lambda reason: tell(f'arm stopped looking: {reason}')
         self.click_target_widget.looker = looker
         # "Move Here": the robot drives to the object (STOP, joysticks, lidar and a watchdog end it)
         driver = ApproachDriver(self.arm_node, self.drive_node, self.drive_widget, self.click_target_widget.follower, looker)
         driver.on_text = lambda text: None
-        driver.on_end = lambda reason, ok: setattr(self.click_target_widget.status, 'object',
-                                                   ('Move Here: ' if ok else 'Move Here stopped: ') + reason)
+        driver.on_end = lambda reason, ok: tell(('Move Here: ' if ok else 'Move Here stopped: ') + reason)
         self.click_target_widget.driver = driver
         # "Grip Object": drive there, find the grips, grip the clicked object
         grip_object = GripObject(self.grip_widget, driver, self.click_target_widget.follower)
-        grip_object.on_text = lambda text: setattr(self.click_target_widget.status, 'object', text)
+        grip_object.on_text = tell
         self.click_target_widget.grip_object = grip_object
         # "Put down here": drive to the spot around obstacles and set the held object down there
         spot_driver = SpotDriver(self.drive_node, self.drive_widget, self.click_target_widget.follower, driver)
         # "Grip" of something out of reach drives there first
         self.grip_widget.drive_closer = DriveCloser(self.grip_widget, spot_driver, self.click_target_widget.follower)
         put_here = PutHere(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
-        put_here.on_text = lambda text: setattr(self.click_target_widget.status, 'object', f'Put down here: {text}')
+        put_here.on_text = lambda text: tell(f'{PutHere.NAME}: {text}')
         self.click_target_widget.put_here = put_here
         self.grip_widget.stop_hooks.append(driver.stop)
         self.grip_widget.stop_hooks.append(looker.stop)

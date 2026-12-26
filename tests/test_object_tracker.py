@@ -8,6 +8,7 @@ import numpy as np
 
 from helpers import H, IMAGING, K, W
 from jetauto_panel.tracking import click_target
+from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import object_tracker as ot
 
 SIZE = (W, H)
@@ -165,7 +166,7 @@ class Follower(unittest.TestCase):
 
     def send(self, covered):
         self.node.callbacks['Odometry'](odom_message(self.pose))
-        u, v = ot.project(ot.odom_to_base(self.world, self.pose), IMAGING, K, SIZE)
+        u, v = geo.project(ot.odom_to_base(self.world, self.pose), IMAGING, K)
         self.node.callbacks['Image'](image_message(scene(u, v, self.back, covered=covered)))
 
     def test_crosshair_stays_on_the_object_while_driving(self):

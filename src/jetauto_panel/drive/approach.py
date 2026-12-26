@@ -106,6 +106,12 @@ def lidar_points(ranges, angle_min, angle_increment, range_min=0.1, range_max=4.
     return np.stack([LIDAR_POSITION - r * np.cos(a), -r * np.sin(a)], 1)
 
 
+def without_robot(points):
+    """The lidar points (n, 2) that are not the robot itself."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    return points[(np.abs(points[:, 0]) > 0.15) | (np.abs(points[:, 1]) > 0.13)]
+
+
 def stopping_speed(free, limits):
     """The speed (m/s) from which the robot still stops within `free` m, although it reacts late: the chassis after
     `delay` and the speed ramp after about as long again."""

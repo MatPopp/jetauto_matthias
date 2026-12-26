@@ -18,13 +18,11 @@ from sensor_msgs.msg import CameraInfo, Image
 
 from jetauto_panel.panels.camera_crosshair import CameraCrosshair
 
-from jetauto_panel.tracking import click_target
+from jetauto_panel.tracking import click_target, menu
 from jetauto_panel.tracking.object_follower import BY_ODOMETRY, ObjectFollower
 from jetauto_panel.tracking.object_tracker import SEEN
 from jetauto_panel.arm.mover import ArmMover
 
-ACTIONS = ("Look Here", "Move Here", "Grip Object", "Put down here")
-NOT_YET = {}
 LOST_COLOR = '#40a0ff'
 COLORS = {click_target.DEPTH: '#30ff30', click_target.FLOOR: '#ffa000', click_target.NONE: '#ff3030'}
 
@@ -42,6 +40,7 @@ class ClickTargetWidget:
         self.clicks = 0                     # only the newest click shows its result
         self.grip_object = None             # GripObject, set by whoever has the arm and the drive (None: "Grip Object" is not available)
         self.put_here = None                # PutHere (None: "Put down here" is not available)
+        self.putting = ('', None)           # name and PutAction of the newest one, for the status line
         self.keyboard = None                # KeyboardMode, ends with STOP and before the menu actions move something
         self.driver = None                  # ApproachDriver, set by whoever has the drive (None: "Move Here" is not available)
         self.looker = None                  # ArmLooker, set by whoever has the arm (None: "Look Here" is not available)
@@ -53,7 +52,7 @@ class ClickTargetWidget:
         self.follower = ObjectFollower(arm_node, depth_source=self.depth_or_none)
         self.follower.listener = self.on_follow
 
-        self.camera = CameraCrosshair(src=stream_src, actions=list(ACTIONS), width=640)
+        self.camera = CameraCrosshair(src=stream_src, actions=list(menu.PICTURE_MENU), width=640)
         self.text = pn.pane.Str('Click on something to see where it is.', width=640,
                                 styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
         self.status = pn.pane.Str('', width=640, styles={'font-family': 'monospace'})
@@ -82,15 +81,16 @@ class ClickTargetWidget:
     def on_choice(self, event):
         action, (x, y) = self.camera.chosen_action
         self.clicks += 1
-        if action == 'Put down here' and self.put_here is not None:
-            threading.Thread(target=self.put_down_here, args=(self.clicks, x, y), daemon=True).start()
+        if self.runner(action) is not None:
+            threading.Thread(target=self.start_action, args=(self.clicks, x, y, action), daemon=True).start()
             return
-        if (action == 'Look Here' and self.looker is not None) or (action == 'Move Here' and self.driver is not None) or \
-                (action == 'Grip Object' and self.grip_object is not None):
-            threading.Thread(target=self.look_here, args=(self.clicks, x, y, action), daemon=True).start()
-            return
-        note = f'"{action}" is not available yet ({NOT_YET.get(action, "later")}).\n\n'
+        note = f'"{action}" is not available yet (later).\n\n'
         threading.Thread(target=self.show, args=(self.clicks, x, y, False, note), daemon=True).start()
+
+    def runner(self, action):
+        """What does this action, None if it is not available."""
+        return {menu.LOOK: self.looker, menu.MOVE: self.driver, menu.GRIP: self.grip_object,
+                menu.PUT_HERE: self.put_here}.get(action)
 
     def show(self, number, x, y, mark, note=''):
         """Calculates the spot and shows it, if no newer click has come meanwhile."""
@@ -107,46 +107,45 @@ class ClickTargetWidget:
             self.camera.set_crosshair(x, y, COLORS[spot.source], click_target.label(spot))
             self.follow(x, y, spot)
 
-    def look_here(self, number, x, y, action='Look Here'):
-        """Menu action: follow the object at x, y, then let the arm keep the camera on it ("Look Here") or also
-        drive there ("Move Here"). Returns why nothing was started, or ''."""
-        self.show(number, x, y, True)
-        if number != self.clicks:
-            return 'another spot was chosen'
-        if not self.follower.following or self.follower.target is None:
-            self.status.object = f'{action}: the position of that spot is not known, nothing moves'
-            return 'the position of that spot is not known, nothing moves'
-        if self.keyboard is not None:
-            self.keyboard.end_manual(f'"{action}" was chosen')
+    def start_action(self, number, x, y, action):
+        """Menu action for the spot at x, y. Returns why nothing was started, or ''."""
         try:
-            {'Move Here': self.driver, 'Grip Object': self.grip_object}.get(action, self.looker).start()
+            start = (self.prepare_put if action in menu.PUTS else self.prepare_following)(number, x, y, action)
+            if number != self.clicks:
+                return 'another spot was chosen'
+            start()
         except Exception as e:
             self.status.object = f'{action}: {e}'
             return str(e)
         return ''
 
-    def put_down_here(self, number, x, y):
-        """Menu action: set the held object down at x, y. Returns why nothing was started, or ''."""
-        try:
-            spot, _ = self.measure(x, y)
-        except Exception as e:
-            self.status.object = f'Put down here: {e}'
-            return str(e)
-        if number != self.clicks:
-            return 'another spot was chosen'
-        for part in (self.driver, self.looker):
-            if part is not None:
-                part.stop('"Put down here" was chosen')
-        self.follower.stop()                        # its place is kept by odometry
-        self.text.object = click_target.describe(spot)
-        if spot.source != click_target.NONE:
-            self.camera.set_crosshair(x, y, COLORS[spot.source], 'put here')
-        try:
-            self.put_here.start(spot)
-        except Exception as e:
-            self.status.object = f'Put down here: {e}'
-            return str(e)
-        return ''
+    def prepare_following(self, number, x, y, action):
+        """Follow the object at x, y; the arm keeps the camera on it, "Move Here" and "Grip Object" also drive there."""
+        self.show(number, x, y, True)
+
+        def start():
+            if not self.follower.following or self.follower.target is None:
+                raise RuntimeError('the position of that spot is not known, nothing moves')
+            if self.keyboard is not None:
+                self.keyboard.end_manual(f'"{action}" was chosen')
+            self.runner(action).start()
+        return start
+
+    def prepare_put(self, number, x, y, action):
+        """Put the held object at x, y."""
+        spot, _ = self.measure(x, y)
+
+        def start():
+            for part in (self.driver, self.looker):
+                if part is not None:
+                    part.stop(f'"{action}" was chosen')
+            self.follower.stop()                        # its place is kept by odometry
+            self.text.object = click_target.describe(spot)
+            if spot.source != click_target.NONE:
+                self.camera.set_crosshair(x, y, COLORS[spot.source], 'put here')
+            self.putting = action, self.runner(action)
+            self.putting[1].start(spot)
+        return start
 
     def stop_all(self):
         """STOP: the robot and the arm."""
@@ -172,8 +171,9 @@ class ClickTargetWidget:
 
     def on_follow(self, update):
         """Called for every camera image while an object is followed."""
-        if update.text == BY_ODOMETRY:              # "Put down here" drives there
-            self.status.object = f'Put down here: {self.put_here.last_text}'
+        if update.text == BY_ODOMETRY:              # a PutAction drives there
+            name, action = self.putting
+            self.status.object = f'{name}: {action.last_text}'
             if update.pixel is None:
                 self.camera.clear_crosshair()
             else:

@@ -21,7 +21,6 @@ import cv2
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.tracking import object_tracker as tracking
 from jetauto_panel.arm.mover import Refused
 from jetauto_panel.grip.action import Action
 
@@ -59,8 +58,7 @@ def object_at(grip, follower, point):
     labels = cv2.imread(os.path.join(scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
     if labels is None:
         raise Refused('The grip suggestion gave no object image (is grip/suggestion_node.py up to date?)')
-    size = (labels.shape[1], labels.shape[0])
-    pixel = tracking.project(point, grip.image_pulses, follower.K, size)
+    pixel = geo.project(point, grip.image_pulses, follower.K)
     if pixel is None:
         raise Refused('The clicked spot is behind the camera')
     scale = {p.grip['object_index']: p.grip['depth'] / scene['fx'] for p in grip.plans}
@@ -79,8 +77,8 @@ def object_at(grip, follower, point):
 class GripObject(Action):
 
     def __init__(self, grip_widget, driver, follower):
-        super().__init__(follower)
-        self.grip, self.driver, self.follower = grip_widget, driver, follower
+        super().__init__(follower, grip_widget)
+        self.driver, self.follower = driver, follower
         self.phase = ''
 
     def start(self):
@@ -106,9 +104,9 @@ class GripObject(Action):
         self.phase = 'gripping'
         self.arrived_at = time.monotonic()
         self.on_text('Arrived. Waiting until everything stands still ...')
-        threading.Thread(target=self.after_drive, daemon=True).start()
+        threading.Thread(target=self.take_the_arm, daemon=True).start()
 
-    def after_drive(self):
+    def take_the_arm(self):
         if self.driver.thread is not None:
             self.driver.thread.join(3.0)
         if not self.grip.run('Grip Object', self.work):      # returns at once, the work thread reports

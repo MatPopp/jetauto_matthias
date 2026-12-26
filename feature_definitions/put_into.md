@@ -1,6 +1,6 @@
 # Put into / behind
 
-State: planned, nothing built yet.
+State: step 0 is built, not yet accepted.
 
 ## Goal and use case
 
@@ -109,7 +109,7 @@ at angle" no longer says how far to drive if the place is out of reach.
 | Sequence of "Put down here" | base class `PutAction` in `grip/action.py` |
 | Loops of the spot driver | one loop, `drive()` and `straight()` in `drive/spot_driver.py` |
 | Free arm movement, lidar points on the robot itself | one function each in `grip/plan.py`, `drive/approach.py` |
-| Lists of menu actions in three files | one table of actions for both menus |
+| Lists of menu actions in three files | `tracking/menu.py` for both menus |
 
 | Action | Expected result |
 |---|---|

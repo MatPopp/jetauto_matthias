@@ -100,3 +100,23 @@ class FakeJoints:
 
     def resume(self, targets):
         self.paused, self.shown = False, targets
+
+
+class FakeDriveNode:
+    def __init__(self):
+        self.sent = []
+        self.listeners = []
+
+    def publish_velocity(self, x, y, w):
+        self.sent.append((time.monotonic(), x, y, w))
+
+
+class FakeDriveWidget:
+    def __init__(self):
+        self.paused, self.interrupt = False, None
+
+    def pause(self):
+        self.paused = True
+
+    def resume(self):
+        self.paused = False

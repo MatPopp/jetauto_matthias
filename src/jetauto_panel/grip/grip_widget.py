@@ -21,7 +21,7 @@ from std_srvs.srv import Trigger
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import GRIPPER, ArmMover, MotionError, Refused, Stopped
 from jetauto_panel.arm.profile import profile
-from jetauto_panel.grip.plan import plan_grip, safe_way, to_base
+from jetauto_panel.grip.plan import plan_grip, safe_way
 from jetauto_panel.paths import GRIP_CONFIG
 
 CONFIG_FILE = str(GRIP_CONFIG)
@@ -275,7 +275,7 @@ class GripWidget:
         self.image_pulses = (before + after) / 2
         self.highest_z = None
         if scene['nearest_depth']:
-            self.highest_z = float(to_base((0, 0, scene['nearest_depth']), self.image_pulses)[2])
+            self.highest_z = float(geo.camera_to_base((0, 0, scene['nearest_depth']), self.image_pulses)[2])
 
         # For every object the best grip that the arm can reach, otherwise its best one with the reason
         planning = time.monotonic()
@@ -284,7 +284,7 @@ class GripWidget:
             self.mover.check_stop()
             known = by_object.get(grip['object_index'])
             if known is None or known.problem:
-                plan = self.plan(grip, hint=False)
+                plan = self.plan(grip)
                 if known is None or not plan.problem:
                     by_object[grip['object_index']] = plan
         plans = list(by_object.values())
@@ -302,8 +302,8 @@ class GripWidget:
         possible = sum(not p.problem for p in plans)
         self.say(f'{len(plans)} objects, {possible} within reach from here.')
 
-    def plan(self, grip, hint=True):
-        return plan_grip(grip, self.image_pulses, self.config['correction_mm'], self.highest_z, hint=hint)
+    def plan(self, grip):
+        return plan_grip(grip, self.image_pulses, self.config['correction_mm'], self.highest_z)
 
     def selected(self):
         if not self.plans or self.select.value is None:
@@ -464,8 +464,7 @@ class GripWidget:
             plan = plan_grip(plan.grip, plan.image_pulses, self.config['correction_mm'], plan.highest_z,
                              closing_deg=angle % 180, wrist=self.mover.arm[4])     # not the long way round
             if plan.problem:
-                raise Refused(f'Cannot put it down at {angle:.0f}°: '
-                              f'{plan.problem.replace(" and take a new image", "")}')
+                raise Refused(f'Cannot put it down at {angle:.0f}°: {plan.problem}')
         self.set_down(plan)
 
     def set_down(self, plan):

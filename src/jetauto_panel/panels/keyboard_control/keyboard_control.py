@@ -23,7 +23,9 @@ class KeyboardControl(JSComponent):
     src = param.String(default='', doc='URL of the picture')
     report = param.String(default='', doc='from the browser')
     state = param.String(default='', doc='show()')
-    holding = param.Boolean(default=False, doc='something is in the gripper: "Put down here" can be chosen')
+    actions = param.List(default=[], item_type=str, doc='names in the right-click menu')
+    needs_object = param.List(default=[], item_type=str, doc='those that can only be chosen while `holding`')
+    holding = param.Boolean(default=False, doc='something is in the gripper')
 
     def show(self, run, active, text, busy=False):
         self.state = json.dumps({'run': run, 'active': active, 'text': text, 'busy': busy})
@@ -33,10 +35,8 @@ class KeyboardControl(JSComponent):
     // The keys for the gripper go by their letter: on a German keyboard Y is where Z is on an English one
     const LETTERS = { y: "Close", c: "Open" }
     const HELP = "W A S D drive  ·  mouse turns and tilts  ·  Q / E turn the arm  ·  Y close / C open the gripper  ·  2 look ahead  ·  Space stop  ·  right click: actions  ·  hold Ctrl: move the crosshair  ·  Esc leave"
-    const ACTIONS = ["Grip Object", "Move Here", "Look Here", "Put down now", "Put down here"]
     const DRIVE = ["KeyW", "KeyA", "KeyS", "KeyD"]
     const WINDOW = 500                 // ms the drive keys are averaged over
-    const NEEDS_OBJECT = "Put down here"
 
     export function render({ model }) {
       const make = (tag, css, text) => {
@@ -124,10 +124,10 @@ class KeyboardControl(JSComponent):
         send()
         document.exitPointerLock()
       }
-      for (const name of ACTIONS) {
+      for (const name of model.actions) {
         const item = make("div", "padding:8px 16px; white-space:nowrap", name)
         item.setAttribute("role", "menuitem")
-        const off = () => name === NEEDS_OBJECT && !model.holding
+        const off = () => model.needs_object.includes(name) && !model.holding
         const look = () => {
           item.textContent = off() ? name + " (nothing held)" : name
           item.setAttribute("aria-disabled", off() ? "true" : "false")

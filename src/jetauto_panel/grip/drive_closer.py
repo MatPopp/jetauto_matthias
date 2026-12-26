@@ -7,11 +7,7 @@ obstacles), or backs off if it is too near. Then a new image is taken and the sa
 tried once. It runs inside the grip action: STOP ends it, a touched joystick too.
 """
 import math
-import time
 
-import numpy as np
-
-from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import Refused
 from jetauto_panel.drive import navigate
 from jetauto_panel.grip.action import Action
@@ -22,9 +18,11 @@ TOO_NEAR = 0.02          # m nearer than the imaging spot: back off first
 
 
 class DriveCloser(Action):
+    NOT_DONE = 'Not gripped'
+
     def __init__(self, grip_widget, driver, follower):
-        super().__init__(follower)
-        self.grip, self.driver, self.follower = grip_widget, driver, follower
+        super().__init__(follower, grip_widget)
+        self.driver, self.follower = driver, follower
 
     def __call__(self, plan):
         """The plan for the same object after driving there. Raises Refused with the reason if there is none."""
@@ -35,10 +33,7 @@ class DriveCloser(Action):
         grip.say('Out of reach: driving closer ...')
         if not grip.arm_waits_near_imaging():
             grip.go_imaging()
-        self.drive(target)
-        grip.mover.check_stop()
-        self.arrived_at = time.monotonic()
-        self.wait_until_still()
+        self.after_drive(*self.drive(target))
         grip.find_grips()
         if not grip.plans:
             raise Refused('Drove closer, but no object was found in the image')
@@ -50,15 +45,12 @@ class DriveCloser(Action):
         return plan
 
     def drive(self, target):
+        """Returns (arrived, reason)."""
         cancelled = self.grip.mover.stop_event.is_set
         point = target.in_base(self.follower.pose)
         near = navigate.STAND - math.hypot(point[0], point[1]) / 1000.0
-        ok, reason = True, ''
         if near > TOO_NEAR:
-            ok, reason = self.driver.back(near, cancelled, self.grip.say)
-        if ok:
-            spot = (target.point[0] / 1000.0, target.point[1] / 1000.0)
-            ok, reason = self.driver.drive(spot, cancelled, self.grip.say, object_there=True)
-        if not ok:
-            self.grip.mover.check_stop()
-            raise Refused(f'Not gripped, the drive ended: {reason}')
+            ok, reason = self.driver.straight(-near, cancelled, self.grip.say)
+            if not ok:
+                return ok, reason
+        return self.driver.drive(target.metres, cancelled, self.grip.say, object_there=True)
