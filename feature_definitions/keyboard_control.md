@@ -1,6 +1,6 @@
 # Keyboard control mode
 
-State: steps 1 to 4 are implemented and accepted on the robot.
+State: steps 1 to 6 are accepted on the robot.
 
 ## Purpose
 
@@ -15,7 +15,9 @@ in the manner of a first person shooter. It is switched on by a button and shows
 - Looking down far enough brings the gripper to the floor, so that objects can be gripped manually.
 - Q / E turn the arm (servo 1) left / right. 2 returns the view to the center.
 - Y closes and C opens the gripper at constant speed.
-- Velocity changes are smooth: the chassis accelerates from standstill to maximum speed in 1 s and stops in 0.3 s.
+- Velocity changes are smooth: the chassis accelerates from standstill to maximum speed in 1 s and stops in 0.5 s.
+- W, A, S and D act by the share of the last 0.5 s they were held (averaged in the browser). Tapping a key repeatedly
+  gives a steady, lower speed. A held key reaches its full share after 0.5 s.
 
 ## Operation
 
@@ -45,7 +47,7 @@ The ramps are calculated on the robot, so that network delays do not affect the 
 
 | Quantity | Maximum | Ramp |
 |---|---|---|
-| Driving | 0.4 m/s | 1 s to maximum, 0.3 s to standstill |
+| Driving | 0.27 m/s | 1 s to maximum, 0.5 s to standstill |
 | Turning (chassis) | 1.0 rad/s | same |
 | Servo 1 | 60°/s | same |
 | Camera tilt | 45°/s | same |
@@ -78,10 +80,69 @@ that moving up and down follows the same path without drift.
   motion stops and the indicator shows "SERVO 2 DOES NOT FOLLOW: look up".
 - The gripper (servo 10) is commanded at most 90 steps beyond the position at which an object stops the fingers.
 
+## Crosshair and action menu
+
+A small crosshair marks the centre of the picture. A right click opens a menu with actions on the spot under the
+crosshair. The chassis and arm stop, and the pointer is released for the choice. A choice, another right click or a
+click beside the menu captures the pointer again. Esc leaves the keyboard mode.
+
+| Entry | Action |
+|---|---|
+| Grip Object | As in the context menu of the camera picture: drive to the object and grip it |
+| Move Here | Drive to the spot |
+| Look Here | The arm keeps the camera on the object |
+| Put down now | As the "Put down" button: the object is set down at the same place relative to the robot where it was gripped |
+| Put down here | Drive to the spot and set the object down there, see below. Greyed out while nothing is held |
+
+### Hand-over
+
+For Grip Object, Move Here, Put down now and Put down here, the action takes over the robot. The overlay stays open and shows the
+progress. Keyboard control returns when the action has ended, successfully or not; the result is shown for a few
+seconds. Keys held at that moment count only after a new press.
+
+| While an action runs | Effect |
+|---|---|
+| W, A, S, D, Q, E, Space or a mouse click | The action stops, keyboard control returns |
+| Mouse movement, other keys | Ignored |
+| Esc, window or tab change, no report from the browser for 2 s | The action stops, the keyboard mode ends |
+| STOP | The action stops, the keyboard mode ends |
+| A touched joystick (while driving) | The action stops, the keyboard mode ends |
+
+### Look Here
+
+Look Here does not take over: the chassis stays under keyboard control (W, A, S, D, mouse left / right) while the arm
+keeps the camera on the object. Input for the arm ends Look Here and returns the arm to the keyboard: Q, E, 2, Y, C,
+Space, or a clear vertical mouse movement (more than 60 pixels). If the keyboard mode ends, the arm goes on looking;
+STOP ends it.
+
+## Put down here
+
+Sets the held object down at a spot on the floor. Available in the keyboard menu (spot under the crosshair) and in the
+context menu of the camera picture (clicked spot).
+
+1. The spot is measured once. A spot more than 35 mm above the floor (by the depth camera), more than 3 m away or not
+   on the floor at all is refused. Its place is then kept by odometry; the camera does not follow it.
+2. If the arm reaches the spot from where the robot stands, the object is set down at once.
+3. Otherwise the robot drives until the spot is within reach, facing it, while the arm keeps the camera on the spot, as
+   for "Move Here" and "Grip Object". Arm and chassis move at the same time. Only if the direct arm movement would touch
+   something (low arm), the arm is lifted to the imaging position first. Then the object is set down.
+
+The object is turned relative to the robot as it was when gripped, or as "Put down at angle" says. The fingertips end at
+the same height above the floor as at gripping.
+
+### Driving around obstacles (`drive/navigate.py`)
+
+- A path is searched on a 5 cm grid around the lidar points, twice a second. It keeps the robot's middle 23 cm from
+  them, so a gap has to be about 50 cm wide.
+- Points are remembered for 4 s. The robot turns to where it goes and drives forwards, at most 0.15 m/s.
+- It gives up, keeping the object, if there is no free way for 3 s, if it gets no nearer for 15 s, if something stands
+  at the spot, or without current lidar or odometry data. The reason is shown.
+- The planner takes obstacle points from any source; cells of a map can be added later.
+
 ## Safety
 
 - The chassis keeps its last speed until a new command arrives. Motion therefore requires a continuously renewed
-  command: the browser reports the held keys 10 times per second. Without a report for 0.3 s, robot and arm stop
+  command: the browser reports the held keys 20 times per second. Without a report for 0.3 s, robot and arm stop
   (lost Wi-Fi, closed laptop, crashed or frozen browser). After 2 s the mode ends.
 - After such a stop, a key that is still held has no effect until it is pressed again.
 - A watchdog on the robot stops the chassis if the control loop stalls.
@@ -95,7 +156,9 @@ that moving up and down follows the same path without drift.
 ### Limitations
 
 - If the panel process itself dies, no zero speed is sent. This also applies to the joysticks and "Move Here".
-- There is no obstacle stop, as with the joysticks.
+- There is no obstacle stop while driving by keyboard, as with the joysticks.
+- "Put down here" sees obstacles with the lidar only: not things below its plane (about 13 cm) or table tops.
+- "Put down here" relies on odometry: the error grows with the distance driven and the amount of turning.
 - With the gripper at the floor, driving drags it along.
 - In the upside-down view, left and right of the mouse appear mirrored.
 - The mode requires a PC with keyboard and mouse.
@@ -110,10 +173,14 @@ that moving up and down follows the same path without drift.
 | `drive/keyboard_mode.py` | control loop |
 | `drive/keyboard_widget.py` | button of a page |
 | `tests/test_keyboard.py` | automated tests with a simulated robot |
+| `drive/keyboard_actions.py` | the actions of the right-click menu |
+| `drive/navigate.py`, `drive/spot_driver.py` | path around obstacles to a spot; the loop that drives it |
+| `drive/takeover.py` | joysticks, watchdog and final stop, shared with "Move Here" |
+| `grip/put_here.py`, `grip/action.py` | "Put down here"; what it shares with "Grip Object" |
 
 ## Verification steps
 
-All steps are implemented. Each step is accepted separately after verification on the robot, with free space around it.
+Each step is accepted separately after verification on the robot, with free space around it.
 
 ### Step 1: Mode, camera picture, driving
 
@@ -121,7 +188,7 @@ All steps are implemented. Each step is accepted separately after verification o
 
 | Action | Expected result |
 |---|---|
-| W, A, S, D and combinations | motion in the four directions and diagonally; about 1 s to full speed, much quicker stop |
+| W, A, S, D and combinations | motion in the four directions and diagonally; about 1 s to full speed, stop in about 0.5 s; tapping W repeatedly drives slowly and steadily |
 | While driving: Esc, switching the window, closing the tab, disconnecting the PC's Wi-Fi | the robot stops in each case |
 | Operating a joystick, or STOP from a second device | the mode ends |
 
@@ -154,6 +221,36 @@ All steps are implemented. Each step is accepted separately after verification o
 | 2 | the camera looks straight ahead and level |
 | At a small object: look down, hold Y, look up | the object is gripped and held |
 | C | the object is released |
+
+### Step 5: Crosshair and action menu
+
+- [x] accepted
+
+| Action | Expected result |
+|---|---|
+| Open the keyboard mode | A small crosshair marks the centre of the picture |
+| Right click | The robot stops, the pointer is released, the menu opens. A choice or a click beside the menu captures the pointer again |
+| Centre an object, choose "Grip Object" | The robot drives there and grips it, then keyboard control returns; the object is held |
+| "Put down now" | The object is set down, then keyboard control returns |
+| Choose "Move Here", press W while it drives | The drive stops and keyboard control returns; the robot drives only after a new key press |
+| Choose "Grip Object" with nothing in the centre | Keyboard control returns and the reason is shown |
+| Choose "Look Here", drive and turn | The arm keeps the camera on the object until it gets input of its own |
+
+### Step 6: "Put down here"
+
+- [x] accepted
+
+Test with free floor around the robot and a low-risk object.
+
+| Action | Expected result |
+|---|---|
+| Right click with an empty gripper | "Put down here" is greyed out |
+| Grip an object, look at a spot within reach, choose "Put down here" | The object is set down at the spot without driving |
+| Look at a spot about 1 m away, choose "Put down here" | The robot drives there with the camera on the spot, arm and chassis moving together, and sets it down within a few centimetres of the spot |
+| Put a box between robot and spot | The robot drives around it without touching |
+| Choose a spot on top of the box | Refused, the object stays in the gripper |
+| Press a drive key while it drives | The robot stops, the object stays held, keyboard control returns |
+| Choose "Put down here" in the context menu of the camera picture | Same behaviour for the clicked spot |
 
 ## Assumptions
 

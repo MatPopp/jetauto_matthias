@@ -75,6 +75,7 @@ class Page:
     def __init__(self, mode, run='a'):
         self.mode, self.run, self.keys, self.x, self.y = mode, run, set(), 0.0, 0.0
         self.taps = {}
+        self.choice = {'n': 0}
         self.connected = True
         self.done = threading.Event()
         self.send()
@@ -82,16 +83,24 @@ class Page:
 
     def send(self):
         if self.connected:
-            self.mode.report({'run': self.run, 'keys': sorted(self.keys), 'taps': dict(self.taps), 'x': self.x, 'y': self.y})
+            self.mode.report({'run': self.run, 'keys': sorted(self.keys), 'taps': dict(self.taps), 'x': self.x, 'y': self.y,
+                              'choice': dict(self.choice)})
 
     def beat(self):
         while not self.done.wait(0.1):
             self.send()
 
     def hold(self, *keys, seconds=0.0):
+        for key in set(keys) - self.keys:            # a press is counted, as in the browser
+            self.taps[key] = self.taps.get(key, 0) + 1
         self.keys = set(keys)
         self.send()
         time.sleep(seconds)
+
+    def choose(self, action):
+        self.keys = set()
+        self.choice = {'n': self.choice['n'] + 1, 'action': action, 'w': 640, 'h': 400}
+        self.send()
 
     def tap(self, key):
         """Pressed and released before anything was sent: only the count shows it."""
@@ -174,7 +183,7 @@ class Mode(unittest.TestCase):
         self.mode = KeyboardMode(self.drive, self.sticks, self.arm, self.joints, arm_lock=self.lock,
                                  floor_z=lambda: FLOOR, on_manual=self.manual.append, **kwargs)
         self.states = []
-        self.mode.listeners.append(lambda *s: self.states.append(s))
+        self.mode.listeners.append(lambda *s: self.states.append(s[:3]))
         self.addCleanup(self.mode.stop)
         return self.mode
 
@@ -192,15 +201,45 @@ class Mode(unittest.TestCase):
         self.assertTrue(self.sticks.paused and self.joints.paused and self.lock.locked())
         t0 = time.monotonic()
         page.hold('KeyW', seconds=0.5)
-        self.assertAlmostEqual(self.drive.now[0], 0.2, delta=0.07)
+        self.assertAlmostEqual(self.drive.now[0], SPEED / 2, delta=0.05)
         time.sleep(0.8)
         self.assertAlmostEqual(self.drive.now[0], SPEED)
         self.assertGreater(time.monotonic() - t0, 1.0)
-        page.hold(seconds=0.5)
+        page.hold(seconds=0.8)
         self.assertEqual(self.drive.now, (0, 0, 0))
         page.hold('KeyA', 'KeyW', seconds=1.2)
         self.assertAlmostEqual(math.hypot(*self.drive.now[:2]), SPEED, 3)
         self.assertGreater(self.drive.now[1], 0)                  # left
+
+    def test_tapping_gives_a_steady_speed(self):
+        self.make()
+        page = self.page()
+        page.done.set()                                   # this test reports by itself, as a browser that averages
+
+        def report(share, keys=(), taps=0, seconds=0.0):
+            end = time.monotonic() + seconds
+            while True:
+                self.mode.report({'run': 'a', 'keys': list(keys), 'taps': {'KeyW': taps}, 'drive': share})
+                if time.monotonic() >= end:
+                    return
+                time.sleep(0.05)
+        report({'KeyW': 0.5}, taps=3, seconds=1.0)        # released just now, pressed half of the time
+        self.assertAlmostEqual(self.drive.now[0], SPEED / 2)
+        report({}, seconds=0.8)
+        self.assertEqual(self.drive.now, (0, 0, 0))
+        report({'KeyW': 1.0}, ['KeyW'], 4, seconds=1.3)
+        self.assertAlmostEqual(self.drive.now[0], SPEED)
+        report({'KeyW': 1.0}, ['KeyW', 'Space'], 4, seconds=0.8)
+        report({'KeyW': 0.6}, taps=4, seconds=0.4)        # what was held before Space stays without effect
+        self.assertEqual(self.drive.now, (0, 0, 0))
+        report({'KeyW': 0.3}, ['KeyW'], 5, seconds=0.4)   # a new press counts
+        self.assertGreater(self.drive.now[0], 0)
+
+    def test_braking_takes_half_a_second(self):
+        v, t = 0.27, 0.0
+        while v:
+            v, t = ramp(v, 0.0, 0.27, 0.05, 0.5), t + 0.05
+        self.assertAlmostEqual(t, 0.5, delta=0.06)
 
     def test_nothing_moves_without_input(self):
         self.make(Arm(start=IMAGING))
@@ -402,11 +441,163 @@ class Mode(unittest.TestCase):
         self.assertIn('Another page', self.states[-1][2])
 
 
+class Job:
+    """An action from the menu, ends when the test says so."""
+
+    def __init__(self, name, size):
+        self.name, self.size = name, size
+        self.done, self.aborted, self.taken = False, False, False
+
+    def running(self):
+        return not (self.done or self.aborted)
+
+    def text(self):
+        return 'working'
+
+    def abort(self):
+        self.aborted = True
+
+    def result(self):
+        return '' if self.aborted else 'all done'
+
+    def taken_over(self):
+        return self.taken
+
+
+class Menu(unittest.TestCase):
+    make, page = Mode.make, Mode.page
+
+    def start(self, arm=None, **kwargs):
+        self.jobs = []
+        self.looks = False
+
+        def actions(name, size):
+            self.jobs.append(Job(name, size))
+            self.assertFalse(self.lock.locked(), 'the arm is free for the action')
+            self.assertFalse(self.sticks.paused or self.joints.paused)
+            self.assertEqual(self.drive.now, (0, 0, 0))
+            return self.jobs[-1]
+        self.make(arm, actions=actions, looking=lambda: self.looks,
+                  stop_looking=lambda: setattr(self, 'looks', False), **kwargs)
+        return self.page()
+
+    def choose(self, page, name='Grip Object'):
+        jobs = len(self.jobs)
+        page.choose(name)
+        end = time.monotonic() + 3
+        while len(self.jobs) == jobs and time.monotonic() < end:
+            time.sleep(0.02)
+        return self.jobs[-1]
+
+    def back(self):
+        end = time.monotonic() + 3
+        while (self.mode.handover or self.mode.q is None and self.mode.own_arm) and time.monotonic() < end:
+            time.sleep(0.02)
+        time.sleep(0.3)
+
+    def test_control_comes_back_when_the_action_is_done(self):
+        page = self.start()
+        page.hold('KeyW', seconds=0.5)
+        page.mouse(dx=50)
+        job = self.choose(page)
+        self.assertEqual((job.name, job.size), ('Grip Object', (640, 400)))
+        self.assertTrue(self.mode.active)
+        page.mouse(dx=300, dy=200, seconds=0.3)          # ignored while it runs
+        self.assertFalse(job.aborted)
+        self.assertIn('GRIP OBJECT', self.mode.state[2])
+        sent = len(self.arm.sent)
+        job.done = True
+        self.back()
+        self.assertTrue(self.mode.driving_by_hand and self.lock.locked() and self.joints.paused)
+        self.assertIn('all done', self.mode.state[2])
+        self.assertEqual(self.drive.now, (0, 0, 0))
+        self.assertEqual(len(self.arm.sent), sent)
+        page.hold('KeyW', seconds=0.5)
+        self.assertGreater(self.drive.now[0], 0)
+        page.hold(seconds=0.5)
+        self.assertEqual(len(self.jobs), 1)              # the same choice does not count twice
+        self.choose(page, 'Move Here').done = True
+
+    def test_a_drive_key_or_click_stops_the_action(self):
+        page = self.start()
+        for key in ('KeyW', 'Click', 'Space'):
+            job = self.choose(page)
+            page.tap('Digit2')
+            time.sleep(0.2)
+            self.assertFalse(job.aborted)
+            if key == 'Click':
+                page.tap(key)
+            else:
+                page.hold(key)
+            self.back()
+            self.assertTrue(job.aborted, key)
+            self.assertTrue(self.mode.driving_by_hand)
+            self.assertIn('stopped by you', self.mode.state[2])
+            self.assertEqual(self.drive.now, (0, 0, 0))  # the key that stopped it does not drive
+            page.hold(seconds=0.2)
+
+    def test_stop_and_lost_browser_end_everything(self):
+        for number, way in enumerate(('stop', 'end', 'silent', 'joystick')):
+            page = self.start()
+            job = self.choose(page)
+            if way == 'stop':
+                self.mode.stop()
+            elif way == 'end':
+                page.done.set()
+                self.mode.report({'run': page.run, 'end': True})
+            elif way == 'silent':
+                page.connected = False
+                time.sleep(2.4)
+            else:
+                job.taken = job.done = True
+            time.sleep(0.6)
+            self.assertTrue(job.aborted or way == 'joystick', way)
+            self.assertFalse(self.mode.active or self.lock.locked() or self.sticks.paused, way)
+            self.assertIn('ended', self.states[-1][2])
+            page.done.set()
+
+    def test_a_grip_action_of_its_own_does_not_end_the_hand_over(self):
+        page = self.start()
+        job = self.choose(page)
+        self.mode.end_manual()                  # GripWidget.run calls this for every grip action
+        time.sleep(0.3)
+        self.assertFalse(job.aborted)
+        job.done = True
+        self.back()
+        self.assertTrue(self.mode.driving_by_hand)
+
+    def test_look_here_keeps_the_arm_until_it_gets_input(self):
+        for way in ('KeyQ', 'mouse'):
+            page = self.start()
+            job = self.choose(page, 'Look Here')
+            self.looks = job.done = True
+            self.back()
+            self.assertFalse(self.lock.locked() or self.joints.paused)
+            page.hold('KeyW', seconds=0.5)
+            page.mouse(dx=40, dy=10)                  # a little jitter does not count
+            page.hold(seconds=0.5)
+            self.assertTrue(self.looks)
+            self.assertEqual(self.arm.sent, [])
+            self.assertIn('keeps looking', self.mode.state[2])
+            if way == 'mouse':
+                page.mouse(dy=-100)
+            else:
+                page.hold(way, seconds=0.5)
+            time.sleep(0.5)
+            self.assertFalse(self.looks)
+            self.assertTrue(self.lock.locked() and self.joints.paused)
+            if way == 'KeyQ':
+                self.assertGreater(self.arm.pos[1], 500)
+            self.mode.stop()
+            page.done.set()
+            self.arm.sent.clear()
+
+
 class Component(unittest.TestCase):
     def test_state_for_the_browser(self):
         view = KeyboardControl()
         view.show('a', True, 'x')
-        self.assertEqual(view.state, '{"run": "a", "active": true, "text": "x"}')
+        self.assertEqual(view.state, '{"run": "a", "active": true, "text": "x", "busy": false}')
 
 
 if __name__ == '__main__':

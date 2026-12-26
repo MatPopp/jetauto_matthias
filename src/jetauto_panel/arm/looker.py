@@ -80,10 +80,11 @@ class ArmLooker:
     def running(self):
         return self.thread is not None and self.thread.is_alive()
 
-    def start(self):
+    def start(self, inside_grip=False):
+        """inside_grip: called by the grip action that has the arm (grip/put_here.py)."""
         if self.running:
             return
-        if self.grip is not None and self.grip.busy.locked():
+        if not inside_grip and self.grip is not None and self.grip.busy.locked():
             raise RuntimeError('the arm is busy with a grip action')
         if self.follower.target is None:
             raise RuntimeError('the position of the object is not known')

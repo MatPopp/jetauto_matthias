@@ -1,0 +1,222 @@
+"""Speeds to get near a spot and face it, around obstacles ("Put down here"). Pure calculation: no ROS, nothing moves.
+
+    navigator = Navigator()
+    command = navigator.step(dt, pose, spot, points, lidar_age, now)    # drive/approach.py: Command
+
+pose: (x, y, yaw) of the robot in the odom frame, spot: (x, y) there, points: lidar points (n, 2) in base_link; metres
+and radians. It arrives with the spot where the camera looks in the imaging position (approach.GOAL), so that the arm
+reaches it from there.
+
+A path is searched on a grid around the obstacles (plan_path), again twice a second. The obstacles are whatever points
+are given; they are remembered for MEMORY seconds, so that they stay when the robot has turned away. A map could add its
+occupied cells here. The robot turns to where it goes and drives forwards.
+"""
+import heapq
+import math
+
+import numpy as np
+
+from jetauto_panel.drive import approach as ap
+
+STAND = math.hypot(*ap.GOAL)             # m from the robot's middle to the spot at the end
+STAND_BEARING = math.atan2(ap.GOAL[1], ap.GOAL[0])
+RADIUS = 0.23                            # m the path keeps from obstacles: the front is at 0.16, the corners at 0.21
+CELL = 0.05                              # m, grid of the path search
+MARGIN = 1.0                             # m the grid reaches beyond robot and spot
+MEMORY = 4.0                             # s an obstacle is remembered
+SPOT_FREE = 0.06                         # m: a lidar point this near the spot means something stands there
+LIMITS = ap.Limits(margin=0.02, stop_gap=0.04)    # less margin than the path keeps: room to cut a corner
+
+
+def plan_path(start, spot, obstacles, stand=STAND, radius=RADIUS, cell=CELL):
+    """Points from `start` to a free place `stand` away from `spot` (A* on a grid), or None if there is no way."""
+    start, spot = np.asarray(start, float), np.asarray(spot, float)
+    obstacles = np.asarray(obstacles, float).reshape(-1, 2)
+    low = np.minimum(start, spot) - MARGIN
+    size = tuple(((np.maximum(start, spot) + MARGIN - low) / cell).astype(int) + 1)
+    xs, ys = (low[i] + cell * np.arange(size[i]) for i in (0, 1))
+
+    blocked = np.zeros(size, bool)
+    reach = int(radius / cell) + 1
+    for point in obstacles:
+        i, j = np.round((point - low) / cell).astype(int)
+        i0, i1, j0, j1 = max(0, i - reach), min(size[0], i + reach + 1), max(0, j - reach), min(size[1], j + reach + 1)
+        if i0 < i1 and j0 < j1:
+            blocked[i0:i1, j0:j1] |= np.hypot(xs[i0:i1, None] - point[0], ys[None, j0:j1] - point[1]) < radius
+    to_spot = np.hypot(xs[:, None] - spot[0], ys[None, :] - spot[1])
+    goal = (np.abs(to_spot - stand) <= cell) & ~blocked
+    if not goal.any():
+        return None
+
+    first = tuple(int(v) for v in np.round((start - low) / cell))
+    came, cost = {first: None}, {first: 0.0}
+    queue = [(0.0, first)]
+    steps = [(di, dj, math.hypot(di, dj)) for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj]
+    while queue:
+        _, at = heapq.heappop(queue)
+        if goal[at]:
+            path = []
+            while at is not None:
+                path.append((float(xs[at[0]]), float(ys[at[1]])))
+                at = came[at]
+            return path[::-1]
+        for di, dj, length in steps:
+            i, j = at[0] + di, at[1] + dj
+            if not (0 <= i < size[0] and 0 <= j < size[1]):
+                continue
+            # where the robot already is counts as free, even close to something
+            if blocked[i, j] and math.hypot(xs[i] - start[0], ys[j] - start[1]) > 0.08:
+                continue
+            total = cost[at] + length
+            if total < cost.get((i, j), math.inf):
+                cost[(i, j)], came[(i, j)] = total, at
+                heapq.heappush(queue, (total + max(0.0, to_spot[i, j] - stand) / cell, (i, j)))
+    return None
+
+
+def to_odom(points, pose):
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return np.asarray(points, float).reshape(-1, 2) @ np.array([[c, s], [-s, c]]) + pose[:2]
+
+
+def to_base(points, pose):
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    return (np.asarray(points, float).reshape(-1, 2) - pose[:2]) @ np.array([[c, -s], [s, c]])
+
+
+def wrap(angle):
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+class Navigator:
+    PLAN = 0.5           # s between two path searches
+    AHEAD = 0.15         # m: it heads for the point of the path this far ahead
+    FINAL = 0.45         # m from the spot: straight at it, if the way is free
+    BLOCKED = 3.0        # s without a way until it gives up
+    PROGRESS = 15.0      # s without getting 5 cm nearer (along the path) until it gives up
+
+    def __init__(self, limits=LIMITS):
+        self.limits = limits
+        self.x, self.y = ap.Axis(limits.a_max, limits.jerk), ap.Axis(limits.a_max, limits.jerk)
+        self.w = ap.Axis(limits.aw_max, limits.jerk_w)
+        self.seen = {}                # (cell x, cell y) in odom -> (point, time)
+        self.path, self.planned = None, -math.inf
+        self.blocked = self.settled = 0.0
+        self.best, self.best_time = math.inf, None
+
+    def end(self, text, ok=False):
+        for axis in (self.x, self.y, self.w):
+            axis.stop_now()
+        return ap.Command(0.0, 0.0, 0.0, text, True, ok)
+
+    def obstacles(self, pose, points, now):
+        points = np.asarray(points, float).reshape(-1, 2)
+        points = points[(np.abs(points[:, 0]) > 0.15) | (np.abs(points[:, 1]) > 0.13)]     # not the robot itself
+        for point in to_odom(points, pose):
+            self.seen[tuple(np.round(point / CELL).astype(int))] = (point, now)
+        self.seen = {k: v for k, v in self.seen.items() if now - v[1] <= MEMORY}
+        return np.array([v[0] for v in self.seen.values()]).reshape(-1, 2)
+
+    def step(self, dt, pose, spot, points, lidar_age, now):
+        L = self.limits
+        if points is None or lidar_age > L.lidar_max_age:
+            return self.end('Stopped: no current lidar data')
+        pose, spot = np.asarray(pose, float), np.asarray(spot, float)
+        target = to_base(spot, pose)[0]
+        distance, bearing = float(np.hypot(*target)), math.atan2(target[1], target[0])
+        if distance > ap.MAX_DISTANCE:
+            return self.end(f'Stopped: the spot is {distance:.1f} m away, more than {ap.MAX_DISTANCE:.0f} m')
+        obstacles = self.obstacles(pose, points, now)
+        if len(obstacles) and np.hypot(*(obstacles - spot).T).min() < SPOT_FREE:
+            return self.end('Stopped: something stands at the spot')
+
+        error, turn = distance - STAND, wrap(bearing - STAND_BEARING)
+        straight = distance < self.FINAL and self.free_line(pose[:2], spot, obstacles)
+        if now - self.planned >= self.PLAN:
+            self.planned = now
+            self.path = plan_path(pose[:2], spot, obstacles)
+        if self.path is None and not straight and error > 0.03:
+            self.blocked += dt
+            self.settled = 0.0
+            if self.blocked > self.BLOCKED:
+                return self.end('Stopped: there is no free way to the spot')
+            return self.command(dt, (0.0, 0.0), 0.0, 'No free way at the moment')
+
+        remaining = max(0.0, error) if straight or self.path is None else \
+            float(sum(math.dist(a, b) for a, b in zip(self.path, self.path[1:])))
+        if self.best_time is None or remaining < self.best - 0.05:
+            self.best, self.best_time = remaining, now
+        if error > 0.03 and now - self.best_time > self.PROGRESS:
+            return self.end('Stopped: it does not get nearer to the spot')
+
+        velocity, spin = [0.0, 0.0], 0.0
+        if error <= 0.025:                                      # near enough: only face the spot
+            if abs(turn) > 0.08:
+                spin = math.copysign(min(L.w_max, max(L.w_min, L.kp_w * abs(turn))), turn)
+        else:
+            speed = max(L.v_min, min(L.v_max, L.kp_v * remaining, math.sqrt(2 * L.brake_v * remaining)))
+            if straight:
+                heading, goal = turn, target
+            else:
+                carrot = self.carrot(pose[:2])
+                goal = to_base(carrot, pose)[0]
+                heading = math.atan2(goal[1], goal[0])
+            if abs(heading) > 0.08:
+                spin = math.copysign(min(L.w_max, max(L.w_min, L.kp_w * abs(heading))), heading)
+            if abs(heading) <= 0.5:                             # first turn towards it, then drive
+                unit = goal / max(1e-9, np.hypot(*goal))
+                velocity = [float(speed * unit[0]), float(speed * unit[1])]
+
+        text = f'Driving: {max(0.0, error) * 100:.0f} cm to go' + ('' if straight else ', around obstacles')
+        pushing = math.hypot(*velocity)
+        if pushing > 0:
+            free, hit = ap.clearance(obstacles_base(obstacles, pose), velocity, None, L)
+            allowed = math.sqrt(2 * L.brake * max(0.0, free - L.stop_gap))
+            if free <= L.stop_gap or allowed < L.v_min * 0.5:
+                velocity = [0.0, 0.0]
+                self.x.stop_now()
+                self.y.stop_now()
+                self.blocked += dt
+                text = f'Blocked: something is {free * 100:.0f} cm ahead'
+                if self.blocked > self.BLOCKED:
+                    return self.end(f'Stopped: something is in the way, {free * 100:.0f} cm ahead')
+            else:
+                self.blocked = 0.0
+                if allowed < pushing:
+                    velocity = [v * allowed / pushing for v in velocity]
+
+        if velocity == [0.0, 0.0] and spin == 0.0 and error <= 0.025:
+            self.settled += dt
+            if self.settled >= L.settle:
+                return self.end('Arrived', ok=True)
+        else:
+            self.settled = 0.0
+        return self.command(dt, velocity, spin, text)
+
+    def command(self, dt, velocity, spin, text):
+        if math.hypot(*velocity) > 0.005 and math.hypot(self.x.v, self.y.v) < 0.005:
+            kick = min(self.limits.v_min, math.hypot(*velocity)) / math.hypot(*velocity)
+            self.x.v, self.y.v = velocity[0] * kick, velocity[1] * kick    # the wheels ignore less
+        return ap.Command(self.x.step(velocity[0], dt), self.y.step(velocity[1], dt), self.w.step(spin, dt), text)
+
+    def carrot(self, position):
+        path = self.path
+        nearest = min(range(len(path)), key=lambda i: math.dist(path[i], position))
+        for point in path[nearest:]:
+            if math.dist(point, position) >= self.AHEAD:
+                return point
+        return path[-1]
+
+    def free_line(self, start, spot, obstacles):
+        """Can the robot go straight towards the spot until it stands before it?"""
+        way = spot - start
+        length = max(0.0, float(np.hypot(*way)) - STAND)
+        if not len(obstacles) or length == 0.0:
+            return True
+        unit = way / np.hypot(*way)
+        along = np.clip((obstacles - start) @ unit, 0.0, length)
+        return bool(np.hypot(*(obstacles - start - along[:, None] * unit).T).min() > RADIUS)
+
+
+def obstacles_base(obstacles, pose):
+    return to_base(obstacles, pose) if len(obstacles) else obstacles

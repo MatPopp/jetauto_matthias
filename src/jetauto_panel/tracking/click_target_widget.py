@@ -5,8 +5,8 @@
 At the click it reads the servo positions and takes the newest depth image (tracking/click_target.py does the calculation).
 After the click the object is followed in the camera image (tracking/object_follower.py): the crosshair moves along; when the
 image loses the object, the crosshair shows where odometry says it is.
-The menu action "Look Here" lets the arm keep the camera on the object (arm/looker.py). "Move Here" and
-"Grip Object" are not available yet, see feature_definitions/click_to_grip.md.
+The menu actions: "Look Here" (arm/looker.py), "Move Here" (drive/approach_driver.py), "Grip Object"
+(grip/grip_object.py) and "Put down here" (grip/put_here.py), see feature_definitions/.
 """
 import threading
 import time
@@ -19,11 +19,11 @@ from sensor_msgs.msg import CameraInfo, Image
 from jetauto_panel.panels.camera_crosshair import CameraCrosshair
 
 from jetauto_panel.tracking import click_target
-from jetauto_panel.tracking.object_follower import ObjectFollower
+from jetauto_panel.tracking.object_follower import BY_ODOMETRY, ObjectFollower
 from jetauto_panel.tracking.object_tracker import SEEN
 from jetauto_panel.arm.mover import ArmMover
 
-ACTIONS = ("Look Here", "Move Here", "Grip Object")
+ACTIONS = ("Look Here", "Move Here", "Grip Object", "Put down here")
 NOT_YET = {}
 LOST_COLOR = '#40a0ff'
 COLORS = {click_target.DEPTH: '#30ff30', click_target.FLOOR: '#ffa000', click_target.NONE: '#ff3030'}
@@ -41,6 +41,7 @@ class ClickTargetWidget:
         self.depth_msg, self.depth_time = None, 0.0
         self.clicks = 0                     # only the newest click shows its result
         self.grip_object = None             # GripObject, set by whoever has the arm and the drive (None: "Grip Object" is not available)
+        self.put_here = None                # PutHere (None: "Put down here" is not available)
         self.keyboard = None                # KeyboardMode, ends with STOP and before the menu actions move something
         self.driver = None                  # ApproachDriver, set by whoever has the drive (None: "Move Here" is not available)
         self.looker = None                  # ArmLooker, set by whoever has the arm (None: "Look Here" is not available)
@@ -81,6 +82,9 @@ class ClickTargetWidget:
     def on_choice(self, event):
         action, (x, y) = self.camera.chosen_action
         self.clicks += 1
+        if action == 'Put down here' and self.put_here is not None:
+            threading.Thread(target=self.put_down_here, args=(self.clicks, x, y), daemon=True).start()
+            return
         if (action == 'Look Here' and self.looker is not None) or (action == 'Move Here' and self.driver is not None) or \
                 (action == 'Grip Object' and self.grip_object is not None):
             threading.Thread(target=self.look_here, args=(self.clicks, x, y, action), daemon=True).start()
@@ -105,19 +109,44 @@ class ClickTargetWidget:
 
     def look_here(self, number, x, y, action='Look Here'):
         """Menu action: follow the object at x, y, then let the arm keep the camera on it ("Look Here") or also
-        drive there ("Move Here")."""
+        drive there ("Move Here"). Returns why nothing was started, or ''."""
         self.show(number, x, y, True)
         if number != self.clicks:
-            return
+            return 'another spot was chosen'
         if not self.follower.following or self.follower.target is None:
             self.status.object = f'{action}: the position of that spot is not known, nothing moves'
-            return
+            return 'the position of that spot is not known, nothing moves'
         if self.keyboard is not None:
-            self.keyboard.stop(f'"{action}" was chosen')
+            self.keyboard.end_manual(f'"{action}" was chosen')
         try:
             {'Move Here': self.driver, 'Grip Object': self.grip_object}.get(action, self.looker).start()
         except Exception as e:
             self.status.object = f'{action}: {e}'
+            return str(e)
+        return ''
+
+    def put_down_here(self, number, x, y):
+        """Menu action: set the held object down at x, y. Returns why nothing was started, or ''."""
+        try:
+            spot, _ = self.measure(x, y)
+        except Exception as e:
+            self.status.object = f'Put down here: {e}'
+            return str(e)
+        if number != self.clicks:
+            return 'another spot was chosen'
+        for part in (self.driver, self.looker):
+            if part is not None:
+                part.stop('"Put down here" was chosen')
+        self.follower.stop()                        # its place is kept by odometry
+        self.text.object = click_target.describe(spot)
+        if spot.source != click_target.NONE:
+            self.camera.set_crosshair(x, y, COLORS[spot.source], 'put here')
+        try:
+            self.put_here.start(spot)
+        except Exception as e:
+            self.status.object = f'Put down here: {e}'
+            return str(e)
+        return ''
 
     def stop_all(self):
         """STOP: the robot and the arm."""
@@ -143,6 +172,13 @@ class ClickTargetWidget:
 
     def on_follow(self, update):
         """Called for every camera image while an object is followed."""
+        if update.text == BY_ODOMETRY:              # "Put down here" drives there
+            self.status.object = f'Put down here: {self.put_here.last_text}'
+            if update.pixel is None:
+                self.camera.clear_crosshair()
+            else:
+                self.camera.set_crosshair(update.pixel[0], update.pixel[1], COLORS[click_target.FLOOR], 'put here')
+            return
         self.status.object = 'following: ' + update.text + (f' | arm {self.looker.text}' if self.looking() and self.looker.text else '') + (f' | {self.driver.text}' if self.driver is not None and self.driver.running and self.driver.text else '')
         if update.pixel is None:
             self.camera.clear_crosshair()

@@ -18,7 +18,10 @@ from jetauto_panel.drive.drive_widget import DriveNode, DriveWidget
 from jetauto_panel.grip.grip_widget import GripWidget
 from jetauto_panel.arm.looker import ArmLooker
 from jetauto_panel.drive.approach_driver import ApproachDriver
+from jetauto_panel.drive.keyboard_actions import KeyboardActions
 from jetauto_panel.drive.keyboard_mode import KeyboardMode
+from jetauto_panel.drive.spot_driver import SpotDriver
+from jetauto_panel.grip.put_here import PutHere
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
 from jetauto_panel.grip.grip_object import GripObject
 from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
@@ -130,6 +133,11 @@ class RobotApp:
         grip_object = GripObject(self.grip_widget, driver, self.click_target_widget.follower)
         grip_object.on_text = lambda text: setattr(self.click_target_widget.status, 'object', text)
         self.click_target_widget.grip_object = grip_object
+        # "Put down here": drive to the spot around obstacles and set the held object down there
+        put_here = PutHere(self.grip_widget, SpotDriver(self.drive_node, self.drive_widget,
+                           self.click_target_widget.follower, driver), self.click_target_widget.follower, looker)
+        put_here.on_text = lambda text: setattr(self.click_target_widget.status, 'object', f'Put down here: {text}')
+        self.click_target_widget.put_here = put_here
         self.grip_widget.stop_hooks.append(driver.stop)
         self.grip_widget.stop_hooks.append(looker.stop)
         self.grip_column = pn.Column(self.grip_image_panel, self.grip_widget.panel())
@@ -139,8 +147,12 @@ class RobotApp:
             self.drive_node, self.drive_widget, self.arm_node, self.joints_widget, arm_lock=self.grip_widget.busy,
             arm_locked_for_driving=lambda: self.mapping.mode == '3D' and self.mapping.state != IDLE,
             busy_driving=lambda: driver.running, before=lambda: looker.stop('keyboard control'),
-            floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand)
-        self.grip_widget.stop_hooks.append(self.keyboard.stop)
+            floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand,
+            actions=KeyboardActions(self.click_target_widget, driver, grip_object, looker, self.grip_widget, put_here),
+            holding=lambda: self.grip_widget.held is not None,
+            looking=lambda: looker.running, stop_looking=lambda: looker.stop('keyboard input', wait=False))
+        self.grip_widget.stop_hooks.append(self.keyboard.end_manual)
+        self.grip_widget.on_stop.append(self.keyboard.stop)
         self.click_target_widget.keyboard = self.keyboard
         self.drive_column.insert(0, KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC)).panel())
 

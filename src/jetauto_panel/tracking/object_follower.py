@@ -30,6 +30,7 @@ from jetauto_panel.tracking.object_tracker import LOST, SEEN
 
 NEWEST = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.BEST_EFFORT)
 LOST_FOR = 'lost for {:.0f} s'
+BY_ODOMETRY = 'by odometry'      # text and source of an update for aim_at()
 
 
 @dataclass
@@ -89,7 +90,7 @@ class ObjectFollower:
             image = image[:, :, ::-1]
         self.image = image
         self.image_time = time.monotonic()
-        if self.tracker is None or self.busy:
+        if (self.tracker is None and self.target is None) or self.busy:
             return
         self.busy = True
         try:
@@ -117,6 +118,11 @@ class ObjectFollower:
             self.target = tracking.Target(point_base, self.pose) if point_base is not None else None
             self.source, self.lost_since = source, None
 
+    def aim_at(self, target):
+        """Keeps a place (tracking.Target) without following it in the image: shown where odometry says it is."""
+        with self.lock:
+            self.tracker, self.target, self.lost_since = None, target, None
+
     def stop(self):
         with self.lock:
             self.tracker, self.target = None, None
@@ -136,10 +142,13 @@ class ObjectFollower:
     def follow(self, image, stamp):
         with self.lock:
             tracker, target = self.tracker, self.target
-            if tracker is None:
+            if tracker is None and target is None:
                 return None
             pose, pulses, K = self.pose, self.pulses.copy(), self.K
             size = (image.shape[1], image.shape[0])
+            if tracker is None:
+                pixel = target.predict(pose, pulses, K, size)
+                return Update(SEEN, pixel if tracking.inside(pixel, size) else None, 1.0, BY_ODOMETRY, BY_ODOMETRY, stamp)
             expected = target.predict(pose, pulses, K, size) if target is not None else None
             found = tracker.update(image, expected if tracking.inside(expected, size) else None)
             if found.state == SEEN:

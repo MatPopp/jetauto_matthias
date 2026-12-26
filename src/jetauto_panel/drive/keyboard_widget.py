@@ -15,14 +15,19 @@ class KeyboardWidget:
                                                   value=mode.sensitivity, width=250)
         self.sensitivity.param.watch(lambda event: setattr(self.mode, 'sensitivity', event.new), 'value')
         self.col = pn.Row(self.view, self.sensitivity)
-        mode.listeners.append(self.view.show)
+        self.view.holding = bool(mode.holding())
+        mode.listeners.append(self.show)
 
     def panel(self):
         return self.col
 
+    def show(self, run, active, text, busy=False):
+        self.view.holding = bool(self.mode.holding())        # for the menu
+        self.view.show(run, active, text, busy)
+
     def close(self):
-        if self.view.show in self.mode.listeners:
-            self.mode.listeners.remove(self.view.show)
+        if self.show in self.mode.listeners:
+            self.mode.listeners.remove(self.show)
 
     def on_report(self, event):
         try:

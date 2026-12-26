@@ -15,6 +15,6 @@ Every definition has the same structure:
 |---|---|
 | [click_to_grip.md](click_to_grip.md): click on a thing in the video, the robot drives there and grips it | in progress, all 7 steps built (3 accepted; 1, 2, 4, 5, 6 and 7 not yet) |
 | [navigation_panel.md](navigation_panel.md): 2D map and 3D world with the robot in the browser | in progress, steps 1 to 4 of 7 built, steps 2, 3 and 4 not yet accepted |
-| [keyboard_control.md](keyboard_control.md): drive and look around with keyboard and mouse, like a first person game | steps 1 to 4 accepted |
+| [keyboard_control.md](keyboard_control.md): drive and look around with keyboard and mouse, like a first person game | steps 1 to 6 accepted |
 
 States: idea, planned, in progress (with the step), implemented.

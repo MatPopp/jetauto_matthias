@@ -206,8 +206,24 @@ class ClickOnTheImage(unittest.TestCase):
             time.sleep(0.05)
         self.assertIn('not available yet', self.w.text.object)
 
+    def test_put_down_here_hands_the_clicked_spot_on(self):
+        calls = []
+        stop = lambda name: (lambda *a: calls.append(name))
+        self.w.driver = types.SimpleNamespace(running=False, text='', stop=stop('driver'))
+        self.w.looker = types.SimpleNamespace(running=False, text='', stop=stop('looker'))
+        self.w.put_here = types.SimpleNamespace(start=calls.append)
+        u, v = pixel_of((230, 40, geo.FLOOR_Z + 30), IMAGING)
+        self.w.camera.chosen = json.dumps({'action': 'Put down here', 'x': u, 'y': v, 'n': 1})
+        for _ in range(100):
+            if len(calls) == 3:
+                break
+            time.sleep(0.05)
+        self.assertEqual(calls[:2], ['driver', 'looker'])
+        self.assertAlmostEqual(calls[2].point[0], 230, delta=15)
+        self.assertAlmostEqual(calls[2].point[1], 40, delta=15)
+
     def test_menu_items(self):
-        self.assertEqual(self.w.camera.actions, ['Look Here', 'Move Here', 'Grip Object'])
+        self.assertEqual(self.w.camera.actions, ['Look Here', 'Move Here', 'Grip Object', 'Put down here'])
 
 
 @unittest.skipIf(ctw is None, 'ROS 2 is not sourced')

@@ -7,6 +7,9 @@ class turns that into smooth speeds. No report, no motion: after SILENCE everyth
 
 While active, the joysticks and arm sliders are paused and the arm is reserved (GripWidget.busy). It ends with Esc,
 STOP, a grip action, a touched joystick or slider, or when the browser stays silent for GONE.
+
+A choice in the right-click menu hands the robot over to an action (drive/keyboard_actions.py): the loop ends without
+ending the browser's capture, and starts again when the action has ended (Handover).
 """
 import math
 import threading
@@ -20,7 +23,9 @@ from jetauto_panel.arm import tilt
 from jetauto_panel.arm.mover import ArmMover
 from jetauto_panel.drive.keyboard_motion import DOWN_TIME, Follow, ramp
 
-SPEED = 0.4                  # m/s, as the joysticks
+SPEED = 0.27                 # m/s, two thirds of the joysticks'
+BRAKE_TIME = 0.5             # s from full speed to standing
+DRIVE_KEYS = ('KeyW', 'KeyA', 'KeyS', 'KeyD')
 TURN = 1.0                   # rad/s
 PAN = 60.0 / geo.DEG_PER_PULSE      # servo steps per second: 60 degrees per second
 TILT = 45.0                  # degrees per second
@@ -29,6 +34,28 @@ GRIP = 300.0                 # gripper steps per second, constant (open to close
 MOUSE_TURN = math.radians(0.15)     # per pixel
 MOUSE_TILT = 0.10            # degrees per pixel
 FADE = 45.0                  # degrees of mouse movement until the arm has gone from where it was to its way (arm/tilt.py)
+UNLOOK = 60.0                # pixels of vertical mouse movement that end "Look Here"
+ABORT_KEYS = ('KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space', 'Click')
+ARM_KEYS = ('KeyQ', 'KeyE', 'Digit2', 'Close', 'Open', 'Space')
+
+
+class Handover:
+    """An action from the menu has the robot. Holds what the browser reports meanwhile."""
+
+    def __init__(self, run, name, size, data):
+        self.run, self.name, self.size = run, name, size
+        self.abort = False                  # a drive key or a click: stop the action, then give control back
+        self.end_reason = ''                # stop the action and end the keyboard mode
+        self.thread = None
+        self.update(data)
+        self.first_taps = self.taps
+
+    def update(self, data):
+        self.keys = set(data.get('keys') or ())
+        self.recent = {k for k, v in (data.get('drive') or {}).items() if v > 0}
+        self.taps = dict(data.get('taps') or {})
+        self.mouse = (float(data.get('x', 0)), float(data.get('y', 0)))
+        self.time = time.monotonic()
 
 
 class KeyboardMode:
@@ -41,22 +68,31 @@ class KeyboardMode:
     BEHIND = 25.0            # servo 2 this far behind and not moving for STUCK: it cannot go on, no further down
     STUCK = 0.5              # s
     LEAD = 60.0              # servo 2 is never commanded further than this from where it is: no hard pushing
+    NOTE = 6.0               # s the result of an action is shown
 
     def __init__(self, drive_node, drive_widget, arm_node, joints_widget, arm_lock=None,
                  arm_locked_for_driving=lambda: False, busy_driving=lambda: False, before=lambda: None,
-                 floor_z=lambda: geo.FLOOR_Z, on_manual=lambda gripper: None):
+                 floor_z=lambda: geo.FLOOR_Z, on_manual=lambda gripper: None, actions=None,
+                 looking=lambda: False, stop_looking=lambda: None, holding=lambda: False):
         """arm_lock: GripWidget.busy. arm_locked_for_driving(): the arm is kept still, but driving is fine (3D mapping).
         busy_driving(): the robot drives by itself. before(): ends what else would move the arm ("Look Here").
         floor_z(): height of the floor in the arm's model (mm), with the user's correction.
-        on_manual(gripper): afterwards, if the arm was moved; gripper = True if the gripper was, too."""
+        on_manual(gripper): afterwards, if the arm was moved; gripper = True if the gripper was, too.
+        actions(name, (width, height)): starts a menu action on the picture's centre (drive/keyboard_actions.py).
+        looking(): "Look Here" moves the arm. stop_looking(): ends it, without waiting.
+        holding(): there is an object in the gripper."""
         self.drive_node, self.drive_widget = drive_node, drive_widget
         self.arm_node, self.joints = arm_node, joints_widget
         self.arm_lock = arm_lock or threading.Lock()
         self.arm_locked_for_driving, self.busy_driving, self.before = arm_locked_for_driving, busy_driving, before
         self.floor_z, self.on_manual = floor_z, on_manual
+        self.actions, self.looking, self.stop_looking = actions, looking, stop_looking
+        self.holding = holding
+        self.handover = None
+        self.own_arm = False
         self.ways = {}               # floor height -> tilt.Way
         self.lock = threading.Lock()
-        self.listeners = []          # called with (run, active, text) on every change
+        self.listeners = []          # called with (run, active, text[, busy]) on every change
         self.sensitivity = 1.0
         self.run_id = None
         self.ended_runs = set()
@@ -65,17 +101,26 @@ class KeyboardMode:
 
     @property
     def active(self):
+        return self.handover is not None or self.driving_by_hand
+
+    @property
+    def driving_by_hand(self):
         return self.thread is not None and self.thread.is_alive()
 
     # ------------------------------------------------------------------ from the browser
 
     def report(self, data):
         """{'run': id of this capture of the mouse, 'keys': [codes held], 'taps': {code: presses since then},
-        'x', 'y': mouse way since then in pixels, 'end': True when the browser gives up the control}"""
+        'drive': {code of W A S D: share of the last 0.5 s it was held}, 'x', 'y': mouse way since then in pixels, 'choice': {'n': counts up, 'action', 'w', 'h': picture size},
+        'end': True when the browser gives up the control}"""
         run = data.get('run')
         if not run:
             return
         with self.lock:
+            handover = self.handover
+            if handover is not None and run == handover.run:
+                self.report_to_action(handover, data)
+                return
             if data.get('end'):
                 if run == self.run_id and self.active:
                     self.end_reason = self.end_reason or 'ended'
@@ -85,10 +130,11 @@ class KeyboardMode:
             if run in self.ended_runs:
                 return
             if run != self.run_id:
-                if self.active and not self.ending:
+                if self.handover is not None or (self.active and not self.ending):
                     self.tell(run, False, 'Another page controls the robot.')
                     return
                 try:
+                    self.chosen = 0
                     self.start(run)
                 except RuntimeError as e:
                     self.ended_runs.add(run)
@@ -96,37 +142,111 @@ class KeyboardMode:
                     return
             keys = set(data.get('keys') or ())
             x, y = float(data.get('x', 0)), float(data.get('y', 0))
+            share = data.get('drive')
+            self.share = None if share is None else {k: min(1.0, float(share.get(k, 0))) for k in DRIVE_KEYS}
+            recent = {k for k, v in (self.share or {}).items() if v > 0}     # released, but still in the average
             if self.lost:            # keys that were held during the silence count only after a new press
-                self.lost, self.blocked, self.mouse = False, set(keys), (x, y)
+                self.lost, self.blocked, self.mouse = False, keys | recent, (x, y)
                 self.taps = dict(data.get('taps') or {})
-            self.blocked &= keys
+            self.blocked &= keys | recent
             # a tap can be shorter than a cycle of the loop, or than what the browser sends: it counts, too
             taps = dict(data.get('taps') or {})
-            self.tapped |= {k for k, n in taps.items() if n > self.taps.get(k, 0)} | (keys - self.keys)
+            pressed = {k for k, n in taps.items() if n > self.taps.get(k, 0)}
+            self.blocked -= pressed
+            self.tapped |= pressed | (keys - self.keys)
             self.taps = taps
             self.keys = keys
             self.moved[0] += x - self.mouse[0]
             self.moved[1] += y - self.mouse[1]
             self.mouse = (x, y)
             self.report_time = time.monotonic()
+            choice = data.get('choice') or {}
+            if choice.get('n', 0) > self.chosen and self.actions is not None and not self.ending:
+                self.chosen = choice['n']
+                size = (int(choice.get('w') or 640), int(choice.get('h') or 400))
+                self.handover = Handover(run, str(choice.get('action')), size, data)
+                self.handover.thread = threading.Thread(target=self.hand_over, args=(self.handover,), daemon=True)
+                self.handover.thread.start()
+
+    def report_to_action(self, handover, data):
+        if data.get('end'):
+            handover.end_reason = handover.end_reason or 'ended'
+            self.ended_runs.add(handover.run)
+            return
+        handover.update(data)
+        if any(handover.taps.get(k, 0) > handover.first_taps.get(k, 0) for k in ABORT_KEYS):
+            handover.abort = True
+
+    # ------------------------------------------------------------------ an action has the robot
+
+    def hand_over(self, handover):
+        job, result, taken = None, '', False
+        try:
+            self.hard.set()                          # ends the loop; finish() keeps the run
+            self.thread.join(2.0)
+            if not handover.abort and not handover.end_reason:
+                job = self.actions(handover.name, handover.size)
+                while job.running():
+                    if time.monotonic() - handover.time > self.GONE:
+                        handover.end_reason = handover.end_reason or 'no connection to the browser'
+                    if handover.abort or handover.end_reason:
+                        job.abort()                  # again every time: it may only just have started something
+                    self.tell(handover.run, True, f'{handover.name.upper()}  |  {job.text()}  |  '
+                                                  'a drive key or a click stops it', busy=True)
+                    time.sleep(0.1)
+                result, taken = job.result(), job.taken_over()
+            if handover.abort:
+                result = f'stopped by you. {result}'
+        except Exception as e:
+            self.arm_node.get_logger().error(f'Keyboard control, {handover.name}: {traceback.format_exc()}')
+            result = str(e)
+            if job is not None:
+                job.abort()
+        self.take_back(handover, result, taken)
+
+    def take_back(self, handover, result, taken):
+        with self.lock:
+            self.handover = None
+            reason = handover.end_reason or ('a joystick was touched' if taken else '')
+            if not reason:
+                try:
+                    self.start(handover.run, resume=handover)
+                    self.note, self.note_until = f'{handover.name}: {result}', time.monotonic() + self.NOTE
+                    return
+                except RuntimeError as e:
+                    reason = str(e)
+            self.ended_runs.add(handover.run)
+        self.tell(handover.run, False, f'Keyboard control ended: {reason}. {handover.name}: {result}')
 
     # ------------------------------------------------------------------ start / stop
 
-    def start(self, run):
+    def start(self, run, resume=None):
+        """resume: the Handover after which the same capture of the mouse goes on."""
         if self.thread is not None:
             self.thread.join(1.0)            # the last run is still braking
             if self.thread.is_alive():
                 raise RuntimeError('it is still stopping')
         if self.busy_driving():
             raise RuntimeError('the robot drives by itself ("Move Here"), STOP it first')
-        self.before()
-        self.own_arm = self.arm_lock.acquire(blocking=False)
-        if not self.own_arm and not self.arm_locked_for_driving():
-            raise RuntimeError('the arm is busy with a grip action')
+        # After "Look Here" from the menu the arm goes on looking, and only the chassis is under keyboard control
+        self.arm_looks = resume is not None and self.looking()
+        self.own_arm = False
+        if not self.arm_looks:
+            self.before()
+            self.own_arm = self.arm_lock.acquire(blocking=False)
+            if not self.own_arm and not self.arm_locked_for_driving():
+                raise RuntimeError('the arm is busy with a grip action')
         self.run_id = run
         self.keys, self.blocked, self.tapped, self.lost = set(), set(), set(), False
+        self.share = None                               # of W A S D, from a browser that averages
         self.taps = {}
         self.moved, self.mouse = [0.0, 0.0], (0.0, 0.0)
+        if resume is not None:           # what was pressed and moved meanwhile does not count
+            self.blocked, self.keys = resume.keys | resume.recent, set(resume.keys)
+            self.taps, self.mouse = dict(resume.taps), resume.mouse
+        else:
+            self.note, self.note_until = '', 0.0
+        self.unlook = 0.0                               # pixels of vertical mouse movement while the arm looks
         self.report_time = self.cycle_time = time.monotonic()
         self.ending, self.end_reason = False, ''
         self.hard = threading.Event()
@@ -135,6 +255,16 @@ class KeyboardMode:
         self.look = Follow(TILT, 30.0)
         self.pan_speed = 0.0
         self.centering = False
+        self.reset_arm()
+        self.drive_widget.pause()
+        self.drive_widget.interrupt = lambda: self.stop('a joystick was touched', wait=False)
+        if self.own_arm:
+            self.take_arm()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+        threading.Thread(target=self.watchdog, args=(self.thread,), daemon=True).start()
+
+    def reset_arm(self):
         self.q = None
         self.way = None
         self.two = None                                 # measured position of servo 2
@@ -146,19 +276,35 @@ class KeyboardMode:
         self.behind_since = None
         self.stuck = False
         self.read_time, self.read_pending = 0.0, False
-        self.drive_widget.pause()
-        self.drive_widget.interrupt = lambda: self.stop('a joystick was touched', wait=False)
-        if self.own_arm:
-            self.joints.pause()
-            self.joints.interrupt = lambda: self.stop('the arm was moved by hand', wait=False)
-            threading.Thread(target=self.read_arm, daemon=True).start()
-        self.thread = threading.Thread(target=self.run, daemon=True)
-        self.thread.start()
-        threading.Thread(target=self.watchdog, args=(self.thread,), daemon=True).start()
+
+    def take_arm(self):
+        self.joints.pause()
+        self.joints.interrupt = lambda: self.stop('the arm was moved by hand', wait=False)
+        threading.Thread(target=self.read_arm, daemon=True).start()
+
+    def give_way_to_keys(self, keys, mouse_y):
+        """While the arm looks: input for the arm ends that, and the arm comes under keyboard control."""
+        self.unlook += mouse_y
+        if self.looking():
+            if abs(self.unlook) > UNLOOK or any(k in keys for k in ARM_KEYS):
+                self.stop_looking()
+        elif self.arm_lock.acquire(blocking=False):
+            self.arm_looks, self.own_arm = False, True
+            self.reset_arm()
+            self.take_arm()
 
     def stop(self, reason='STOP', wait=True):
-        """At once, without braking ramp (STOP, joysticks, other actions)."""
-        if not self.active:
+        """At once, without braking ramp (STOP, joysticks, other actions). Also ends an action from the menu."""
+        handover = self.handover
+        if handover is not None:
+            handover.end_reason = handover.end_reason or reason
+            if wait and threading.current_thread() not in (handover.thread, self.thread):
+                handover.thread.join(2.0)
+        self.end_manual(reason, wait)
+
+    def end_manual(self, reason='another action', wait=True):
+        """Ends the control by hand. An action from the menu goes on: it moves the arm and the chassis itself."""
+        if not self.driving_by_hand or self.handover is not None:
             return
         self.end_reason = self.end_reason or reason
         self.hard.set()
@@ -207,18 +353,24 @@ class KeyboardMode:
                     keys = set() if self.lost or self.ending else (self.keys | self.tapped) - self.blocked
                     self.tapped = set()
                     moved, self.moved = self.moved, [0.0, 0.0]
+                    asked, mouse_y = set(keys), moved[1]
+                    share = None if self.share is None else \
+                        {k: v for k, v in self.share.items() if k not in self.blocked}
                     stopping = False
                     if self.lost or self.ending or 'Space' in keys:
                         stopping = 'Space' in keys
                         moved, keys = [0.0, 0.0], set()
+                        self.share = None if self.share is None else {}
                         self.turn.clear()
                         self.look.clear()
                         self.centering = False
                     if 'Space' in self.keys or stopping:          # what is held counts again after a new press
-                        self.blocked |= self.keys - {'Space'}
+                        self.blocked |= (self.keys | {k for k, v in (self.share or {}).items() if v > 0}) - {'Space'}
                 if self.hard.is_set():
                     break
-                still = self.drive(dt, keys, moved[0])
+                still = self.drive(dt, keys, moved[0], share)
+                if self.arm_looks and not self.ending:
+                    self.give_way_to_keys(asked, 0.0 if self.lost else mouse_y)
                 if self.q is not None:
                     self.watch_servos(now)
                     pulses = self.move_arm(dt, keys, moved[1]) + (self.move_gripper(dt, keys),)
@@ -235,12 +387,14 @@ class KeyboardMode:
         finally:
             self.finish()
 
-    def drive(self, dt, keys, mouse_x):
-        """Sends the speeds. True if the chassis stands."""
-        forward = ('KeyW' in keys) - ('KeyS' in keys)
-        left = ('KeyA' in keys) - ('KeyD' in keys)
-        top = SPEED / math.sqrt(2) if forward and left else SPEED
-        self.speed = [ramp(v, t * top, SPEED, dt) for v, t in zip(self.speed, (forward, left))]
+    def drive(self, dt, keys, mouse_x, share=None):
+        """Sends the speeds. True if the chassis stands. share: of W A S D, instead of held or not."""
+        amount = {k: float(k in keys) if share is None else share.get(k, 0.0) for k in DRIVE_KEYS}
+        forward = amount['KeyW'] - amount['KeyS']
+        left = amount['KeyA'] - amount['KeyD']
+        longer = max(1.0, math.hypot(forward, left))          # not faster at an angle
+        target = (forward / longer * SPEED, left / longer * SPEED)
+        self.speed = [ramp(v, t, SPEED, dt, BRAKE_TIME) for v, t in zip(self.speed, target)]
         self.turn.add(-mouse_x * MOUSE_TURN * self.sensitivity)
         self.turn.step(dt)
         self.drive_node.publish_velocity(self.speed[0], self.speed[1], self.turn.speed)
@@ -368,7 +522,9 @@ class KeyboardMode:
         self.drive_widget.resume()
         with self.lock:
             run, self.run_id = self.run_id, None
-            self.ended_runs.add(run)
+            handed_over = self.handover is not None and self.handover.run == run
+            if not handed_over:
+                self.ended_runs.add(run)
         if self.own_arm:
             self.joints.interrupt = None
             try:
@@ -380,7 +536,9 @@ class KeyboardMode:
                     self.on_manual(self.gripper_moved)
             finally:
                 self.arm_lock.release()
-        self.tell(run, False, f'Keyboard control ended: {self.end_reason or "stopped"}.')
+                self.own_arm = False
+        if not handed_over:
+            self.tell(run, False, f'Keyboard control ended: {self.end_reason or "stopped"}.')
 
     def watchdog(self, thread):
         """The chassis keeps its last speed: zero if the loop hangs."""
@@ -398,7 +556,9 @@ class KeyboardMode:
         names = ' '.join(sorted(shown.get(k, k.replace('Key', '').replace('Digit', '')) for k in keys))
         if self.lost:
             return 'ACTIVE  |  no signal from the browser, stopped'
-        if not self.own_arm:
+        if self.arm_looks:
+            arm = 'the arm keeps looking at the object (mouse up / down, Q, E, 2, Y, C or Space ends that)'
+        elif not self.own_arm:
             arm = 'arm locked (3D mapping): no tilt, no Q / E, no gripper'
         elif self.q is None:
             arm = 'reading the arm ...'
@@ -408,14 +568,16 @@ class KeyboardMode:
                 arm += ' (looks back, upside down)'
             if self.stuck:
                 arm += '  |  SERVO 2 DOES NOT FOLLOW: look up'
-        return f'ACTIVE  |  {arm}  |  keys: {names or "-"}'
+        note = f'{self.note}  |  ' if time.monotonic() < self.note_until else ''
+        return f'ACTIVE  |  {note}{arm}  |  keys: {names or "-"}'
 
-    def tell(self, run, active, text):
+    def tell(self, run, active, text, busy=False):
+        """busy: an action from the menu has the robot."""
         if (run, active, text) != self.state:
             self.state = (run, active, text)
             for listener in list(self.listeners):
                 try:
-                    listener(run, active, text)
+                    listener(run, active, text, busy) if busy else listener(run, active, text)
                 except Exception as e:
                     # a page that is just closing: a display must never end the control (its page removes it)
                     self.arm_node.get_logger().warn(f'Keyboard control, display: {e}', throttle_duration_sec=5.0)

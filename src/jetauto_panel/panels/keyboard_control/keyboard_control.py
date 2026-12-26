@@ -1,7 +1,10 @@
 """Keyboard and mouse control like in a first person game. Knows nothing about ROS.
 
-A button opens a large picture, a click into it captures the mouse (pointer lock). While captured, `report` is set 10
-times per second and at every key press: JSON {run, keys, taps, x, y} or {run, end}. `run` is new with every capture.
+A button opens a large picture with a crosshair in the middle, a click into it captures the mouse (pointer lock). While
+captured, `report` is set 20 times per second and at every key press: JSON {run, keys, taps, drive, x, y, choice} or
+{run, end}; drive is, for W A S D, the share of the last 0.5 s the key was held, so that tapping gives a steady speed;
+a mouse button counts as the key "Click". A right click releases the pointer and opens a menu, the choice arrives as
+choice = {n: counts up, action, w, h: picture size in pixels}; the choice captures the pointer again. `run` is new with every capture.
 Only the latest value reaches Python, so a short tap is counted (taps: key -> presses so far), as the mouse way adds up.
 Esc, another window or tab, or `state` with active = false for this run end it.
 """
@@ -18,15 +21,20 @@ class KeyboardControl(JSComponent):
     src = param.String(default='', doc='URL of the picture')
     report = param.String(default='', doc='from the browser')
     state = param.String(default='', doc='show()')
+    holding = param.Boolean(default=False, doc='something is in the gripper: "Put down here" can be chosen')
 
-    def show(self, run, active, text):
-        self.state = json.dumps({'run': run, 'active': active, 'text': text})
+    def show(self, run, active, text, busy=False):
+        self.state = json.dumps({'run': run, 'active': active, 'text': text, 'busy': busy})
 
     _esm = """
     const KEYS = ["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Digit2", "Space"]
     // The keys for the gripper go by their letter: on a German keyboard Y is where Z is on an English one
     const LETTERS = { y: "Close", c: "Open" }
-    const HELP = "W A S D drive  ·  mouse turns and tilts  ·  Q / E turn the arm  ·  Y close / C open the gripper  ·  2 look ahead  ·  Space stop  ·  Esc leave"
+    const HELP = "W A S D drive  ·  mouse turns and tilts  ·  Q / E turn the arm  ·  Y close / C open the gripper  ·  2 look ahead  ·  Space stop  ·  right click: actions  ·  Esc leave"
+    const ACTIONS = ["Grip Object", "Move Here", "Look Here", "Put down now", "Put down here"]
+    const DRIVE = ["KeyW", "KeyA", "KeyS", "KeyD"]
+    const WINDOW = 500                 // ms the drive keys are averaged over
+    const NEEDS_OBJECT = "Put down here"
 
     export function render({ model }) {
       const make = (tag, css, text) => {
@@ -39,22 +47,87 @@ class KeyboardControl(JSComponent):
       const open = make("button", "padding:7px 16px; border:1px solid #2f7fd6; border-radius:5px; background:#2f7fd6; color:white; cursor:pointer; font:14px sans-serif", "Keyboard control")
       const screen = make("div", "display:none; position:fixed; inset:0; z-index:10000; background:#111; color:white; font:15px sans-serif; flex-direction:column; align-items:center")
       const indicator = make("div", "padding:8px 16px; margin:8px; border-radius:5px; background:#555; font-weight:bold", "")
-      const picture = make("img", "flex:1; min-height:0; width:100%; object-fit:contain; cursor:crosshair")
+      // the picture keeps its shape inside the area: its middle is the middle of the area, where the crosshair is
+      const area = make("div", "flex:1; min-height:0; width:100%; position:relative")
+      const picture = make("img", "position:absolute; inset:0; width:100%; height:100%; object-fit:contain")
+      const cross = make("div", "position:absolute; left:50%; top:50%; width:18px; height:18px; transform:translate(-50%,-50%); pointer-events:none; opacity:0.75")
+      for (const size of ["left:8px; top:0; width:2px; height:6px", "left:8px; bottom:0; width:2px; height:6px",
+                          "left:0; top:8px; width:6px; height:2px", "right:0; top:8px; width:6px; height:2px"]) {
+        cross.append(make("div", "position:absolute; background:white; box-shadow:0 0 2px black; " + size))
+      }
+      const menu = make("div", "display:none; position:absolute; left:calc(50% + 16px); top:calc(50% + 16px); z-index:1; min-width:150px; background:#222; border:1px solid #666; border-radius:5px; padding:4px 0; box-shadow:0 3px 10px black")
+      menu.setAttribute("role", "menu")
+      area.append(picture, cross, menu)
       const help = make("div", "padding:8px; color:#bbb", HELP)
       const close = make("button", "position:absolute; right:12px; top:10px; padding:6px 14px; cursor:pointer", "Close")
-      screen.append(indicator, picture, help, close)
+      screen.append(indicator, area, help, close)
       root.append(open, screen)
 
       let run = null, timer = null, x = 0, y = 0, taps = {}
+      let free = false             // the pointer is released on purpose (menu), the control goes on
+      let choice = { n: 0 }
+      let busy = false             // an action from the menu has the robot
       const held = new Set()
+      let presses = []             // of the drive keys in the last WINDOW: {key, from, to: null while held}
+      function shares(now) {
+        const drive = {}
+        presses = presses.filter((p) => p.to === null || p.to > now - WINDOW)
+        for (const p of presses) {
+          const time = (p.to === null ? now : p.to) - Math.max(p.from, now - WINDOW)
+          drive[p.key] = Math.min(1, (drive[p.key] || 0) + time / WINDOW)
+        }
+        return drive
+      }
       const say = (text, on) => { indicator.textContent = text; indicator.style.background = on ? "#1c8a3c" : "#555" }
-      const send = () => { if (run) model.report = JSON.stringify({ run, keys: [...held], taps, x, y, n: performance.now() }) }
+      const send = () => { if (run) model.report = JSON.stringify({ run, keys: [...held], taps, drive: shares(performance.now()), x, y, choice, n: performance.now() }) }
+      const locked = () => picture.getRootNode().pointerLockElement === picture
+      function lock() {
+        const wanted = picture.requestPointerLock()
+        if (wanted && wanted.catch) wanted.catch(() => {})     // refused: a click into the picture tries again
+      }
+      function closeMenu() { menu.style.display = "none" }
+      function openMenu() {
+        held.clear()                  // the robot stops
+        presses = []
+        free = true
+        menu.style.display = "block"
+        send()
+        document.exitPointerLock()
+      }
+      for (const name of ACTIONS) {
+        const item = make("div", "padding:8px 16px; white-space:nowrap", name)
+        item.setAttribute("role", "menuitem")
+        const off = () => name === NEEDS_OBJECT && !model.holding
+        const look = () => {
+          item.textContent = off() ? name + " (nothing held)" : name
+          item.setAttribute("aria-disabled", off() ? "true" : "false")
+          item.style.color = off() ? "#777" : "white"
+          item.style.cursor = off() ? "default" : "pointer"
+        }
+        look()
+        model.on("holding", look)
+        item.onmouseenter = () => { if (!off()) item.style.background = "#2f7fd6" }
+        item.onmouseleave = () => { item.style.background = "" }
+        item.onclick = (event) => {
+          event.stopPropagation()
+          if (off() || !run) return
+          choice = { n: choice.n + 1, action: name, w: picture.naturalWidth, h: picture.naturalHeight }
+          closeMenu()
+          send()
+          lock()
+        }
+        menu.append(item)
+      }
+
 
       function stop() {                 // gives up the control
         if (run) model.report = JSON.stringify({ run, end: true })
         run = null
         clearInterval(timer)
         held.clear()
+        presses = []
+        free = false
+        closeMenu()
         if (document.pointerLockElement) document.exitPointerLock()
         say("Click into the picture to take control", false)
       }
@@ -65,12 +138,19 @@ class KeyboardControl(JSComponent):
       }
 
       function onKey(event) {
+        if (run && free && event.key === "Escape") { shut(); return }
+        if (run && free) return        // the menu is open
         const name = LETTERS[event.key.toLowerCase()] || (KEYS.includes(event.code) ? event.code : null)
         if (!run || !name) return
         event.preventDefault()
         event.stopPropagation()
         const down = event.type === "keydown"
         if (down && event.repeat) return
+        if (name === "Space") presses = []
+        if (DRIVE.includes(name)) {
+          if (down) presses.push({ key: name, from: performance.now(), to: null })
+          else for (const p of presses) if (p.key === name && p.to === null) p.to = performance.now()
+        }
         if (down) {
           held.add(name)
           taps[name] = (taps[name] || 0) + 1
@@ -79,23 +159,37 @@ class KeyboardControl(JSComponent):
         }
         send()
       }
+      function onButton(event) {
+        if (!run || !locked()) return
+        event.preventDefault()
+        event.stopPropagation()
+        taps.Click = (taps.Click || 0) + 1        // ends an action that runs
+        send()
+        // the right button opens the menu, unless an action runs: then it only stops that
+        if (event.button === 2 && !busy) openMenu()
+      }
       function onMouse(event) {
-        if (!run) return
+        if (!run || !locked()) return
         const limit = (v) => Math.max(-200, Math.min(200, v))     // browsers sometimes report wild jumps
         x += limit(event.movementX)
         y += limit(event.movementY)
       }
       function onLock() {
-        const locked = picture.getRootNode().pointerLockElement === picture
-        if (locked && !run) {
+        if (locked() && run) {
+          free = false
+          closeMenu()
+        } else if (locked()) {
           run = Math.random().toString(36).slice(2)
           x = y = 0
           taps = {}
+          choice = { n: 0 }
+          busy = false
           held.clear()
+          presses = []
           say("Starting ...", false)
           send()
-          timer = setInterval(send, 100)
-        } else if (!locked && run) {
+          timer = setInterval(send, 50)
+        } else if (run && !free) {
           shut()                        // Esc, or the browser took the mouse back
         }
       }
@@ -103,6 +197,7 @@ class KeyboardControl(JSComponent):
       const hidden = () => { if (document.hidden) away() }
 
       const listeners = [[window, "keydown", onKey], [window, "keyup", onKey], [document, "mousemove", onMouse],
+                         [document, "mousedown", onButton],
                          [document, "pointerlockchange", onLock], [window, "blur", away], [window, "pagehide", away],
                          [document, "visibilitychange", hidden]]
       for (const [target, name, f] of listeners) target.addEventListener(name, f, true)
@@ -113,14 +208,19 @@ class KeyboardControl(JSComponent):
         picture.src = model.src
         say("Click into the picture to take control", false)
       }
-      picture.onclick = () => { if (!run) picture.requestPointerLock() }
+      // a click into the picture: take control, or capture the pointer again after the menu
+      area.onclick = () => { if (!locked()) { closeMenu(); lock() } }
+      screen.oncontextmenu = (event) => event.preventDefault()
       close.onclick = shut
 
       model.on("state", () => {
         const s = JSON.parse(model.state || "{}")
         if (!run || s.run !== run) return
         if (s.active) {
+          busy = !!s.busy
           say(s.text, true)
+          indicator.style.background = busy ? "#b26a00" : "#1c8a3c"
+          if (busy) closeMenu()
         } else {                       // the robot ended it, or did not start it
           const text = s.text
           stop()

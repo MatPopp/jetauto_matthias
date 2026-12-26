@@ -123,6 +123,31 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
     return plan
 
 
+def plan_place(held, xy, correction=(0, 0, 0), config=None, closing_deg=None, wrist=None):
+    """The way to set down what was gripped with `held` (GripPlan), at (x, y) of base_link instead of where it was.
+
+    The fingertips end at the same height as at gripping: the object was on the floor then and will be again.
+    closing_deg and wrist: as in plan_grip, default = as at gripping.
+    """
+    cfg = config or PlanConfig()
+    deg = held.closing_deg if closing_deg is None else closing_deg
+    closing = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg)), 0.0])
+    start = np.array(held.path[1], float)
+    if wrist is not None:
+        start[4] = wrist
+    target = np.array([xy[0], xy[1], held.target[2]], float)
+    hover_z = held.top[2] + cfg.hover_height
+    plan = GripPlan(held.grip, top=(float(xy[0]), float(xy[1]), held.top[2]), target=tuple(target),
+                    closing_deg=deg % 180, image_pulses=held.image_pulses, close_pulse=held.close_pulse,
+                    hover_height=cfg.hover_height, highest_z=held.highest_z)
+    path, reason = _find_path(target, closing, held.grip['width'], hover_z, start, correction, cfg)
+    if path:
+        plan.path, plan.tilt = path
+    else:
+        plan.problem = reason
+    return plan
+
+
 def _find_path(target, closing, opening, hover_z, start, correction, cfg):
     """((servo positions from above the object down to the grip, tilt), '') or (None, reason)."""
     correction = np.asarray(correction, float)

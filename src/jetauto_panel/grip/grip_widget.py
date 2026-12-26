@@ -49,6 +49,7 @@ class GripWidget:
         self.empty_reason = 'nothing has been gripped since the panel was started'
         self.driven = False            # robot has driven since the image
         self.stop_hooks = []           # called before the arm is used or stopped here (e.g. to end "Look Here")
+        self.on_stop = []              # called by STOP only
 
         self.capture_client = arm_node.create_client(Trigger, '/grip_suggestion/capture',
                                                      callback_group=arm_node.cb_group)
@@ -117,6 +118,13 @@ class GripWidget:
         self.correction_text.value = f'{x:+.0f} mm forward, {y:+.0f} mm left, {z:+.0f} mm up (saved)'
 
     def stop(self):
+        """STOP: also ends what the hooks of grip actions leave running (self.on_stop)."""
+        for hook in self.on_stop:
+            hook()
+        self.halt()
+
+    def halt(self):
+        """Ends the grip action that runs, and everything else that moves the arm (stop_hooks)."""
         self.mover.stop_event.set()
         for hook in self.stop_hooks:
             hook()
@@ -451,6 +459,10 @@ class GripWidget:
             if plan.problem:
                 raise Refused(f'Cannot put it down at {angle:.0f}°: '
                               f'{plan.problem.replace(" and take a new image", "")}')
+        self.set_down(plan)
+
+    def set_down(self, plan):
+        """Puts the held object down as `plan` says (also grip/put_here.py)."""
         self.move_above(plan)
         self.hovering = None
         self.go_down(plan)

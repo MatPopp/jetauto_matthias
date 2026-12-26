@@ -20,17 +20,18 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
 from jetauto_panel.drive import approach as ap
+from jetauto_panel.drive.takeover import JOYSTICK, Takeover
 
 
-class ApproachDriver:
+class ApproachDriver(Takeover):
     PERIOD = 0.05            # s, 20 cycles per second
-    WATCHDOG = 0.25          # s without a cycle: zero speed
     MAX_STALE = 0.5          # s without a camera image or odometry
     ARM_SETTLE = 1.5         # s after arriving until the arm is given back, at most: earlier if it looks at the object
     ARM_BEYOND = ap.SHORTFALL * 1000.0     # mm: the arm aims this far behind the object, then it is in the imaging position
 
     def __init__(self, node, drive_node, drive_widget, follower, looker, limits=None):
-        self.node, self.drive_node, self.drive_widget = node, drive_node, drive_widget
+        super().__init__(drive_node, drive_widget)
+        self.node = node
         self.follower, self.looker = follower, looker
         self.limits = limits or ap.Limits()
         self.points, self.scan_time = None, 0.0
@@ -40,9 +41,7 @@ class ApproachDriver:
         self.text = ''
         self.stop_event = threading.Event()
         self.thread = None
-        self.cycle_time = 0.0
         self.end_reason = ''
-        self.driving = False
         node.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
 
     def on_scan(self, msg):
@@ -81,13 +80,9 @@ class ApproachDriver:
             raise
         self.stop_event.clear()
         self.end_reason = ''
-        self.cycle_time = time.monotonic()
-        self.driving = True
-        self.drive_widget.pause()
-        self.drive_widget.interrupt = lambda: self.stop('a joystick was touched', wait=False)
+        self.take_chassis(lambda: self.stop(JOYSTICK, wait=False))
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
-        threading.Thread(target=self.watchdog, daemon=True).start()
 
     def stop(self, reason='stopped', wait=True):
         if not self.running:
@@ -132,14 +127,13 @@ class ApproachDriver:
             self.end_reason = f'error: {e}'
             self.node.get_logger().error(f'Driving failed: {e}')
         finally:
-            self.driving = False
+            self.driving = False             # no more watchdog
             self.stop_robot()
             self.looker.on_end = lambda reason: None
             self.looker.stop('driving ended')
             self.looker.on_end = self.looker_on_end
             self.looker.beyond = 0.0
-            self.drive_widget.interrupt = None
-            self.drive_widget.resume()
+            self.give_back_chassis()
             reason = self.end_reason or 'stopped'
             self.say('')
             self.on_end(reason, ok and reason == 'Arrived')
@@ -169,21 +163,9 @@ class ApproachDriver:
             self.say('Arrived, the arm settles')
             time.sleep(self.PERIOD)
 
-    def stop_robot(self):
-        for _ in range(3):
-            try:
-                self.drive_node.publish_velocity(0.0, 0.0, 0.0)
-            except Exception:
-                pass
-            time.sleep(0.02)
-
-    def watchdog(self):
-        while self.driving:
-            if time.monotonic() - self.cycle_time > self.WATCHDOG:
-                self.end_reason = self.end_reason or 'the control loop stalled'
-                self.stop_event.set()
-                self.stop_robot()
-            time.sleep(0.05)
+    def stalled(self):
+        self.end_reason = self.end_reason or 'the control loop stalled'
+        self.stop_event.set()
 
     def say(self, text):
         if text != self.text:

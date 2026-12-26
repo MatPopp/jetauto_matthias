@@ -5,12 +5,12 @@ UP_TIME = 1.0      # s from standing to full speed
 DOWN_TIME = 0.3    # s from full speed to standing
 
 
-def ramp(speed, target, top, dt):
-    """The speed one step closer to the target. Speeding up is slow (UP_TIME), braking quick (DOWN_TIME).
+def ramp(speed, target, top, dt, down_time=DOWN_TIME):
+    """The speed one step closer to the target. Speeding up is slow (UP_TIME), braking quick (down_time).
     A change of direction brakes first."""
     if speed * target < 0 or abs(target) < abs(speed):
         stop_at = 0.0 if speed * target < 0 else target
-        step = top / DOWN_TIME * dt
+        step = top / down_time * dt
         if abs(speed - stop_at) > step:
             return speed - math.copysign(step, speed - stop_at)
         return stop_at

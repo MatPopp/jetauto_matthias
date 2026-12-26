@@ -23,6 +23,7 @@ import numpy as np
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import object_tracker as tracking
 from jetauto_panel.arm.mover import Refused
+from jetauto_panel.grip.action import Action
 
 MAX_DISTANCE = 30.0          # mm between the clicked spot and the object
 
@@ -47,14 +48,12 @@ def nearest_object(labels, pixel, mm_per_pixel, max_mm=MAX_DISTANCE):
     return best_index, best
 
 
-class GripObject:
-    SETTLE = 0.15            # s the robot has to stand still before the image (the odometry twist is checked as well)
+class GripObject(Action):
 
     def __init__(self, grip_widget, driver, follower):
+        super().__init__(follower)
         self.grip, self.driver, self.follower = grip_widget, driver, follower
-        self.on_text = lambda text: None       # what is happening / how it ended
         self.phase = ''
-        self.arrived_at = None
 
     def start(self):
         """Raises RuntimeError with the reason if it cannot start."""
@@ -62,19 +61,19 @@ class GripObject:
             raise RuntimeError('the arm is busy with a grip action')
         if self.driver.running:
             raise RuntimeError('already driving')
-        self.phase = 'driving'
+        self.phase, self.last_text = 'driving', ''
         self.driver.start(after=self.arrived)
 
     def stop(self):
         self.driver.stop('STOP')
-        self.grip.stop()
+        self.grip.halt()
 
     # ------------------------------------------------------------------
 
     def arrived(self, reason, ok):
         if not ok:
             self.phase = ''
-            self.on_text(f'Grip Object: not gripped, the drive ended: {reason}')
+            self.say(f'Grip Object: not gripped, the drive ended: {reason}')
             return
         self.phase = 'gripping'
         self.arrived_at = time.monotonic()
@@ -84,8 +83,9 @@ class GripObject:
     def after_drive(self):
         if self.driver.thread is not None:
             self.driver.thread.join(3.0)
-        self.grip.run('Grip Object', self.work)
-        # run() returns at once; the work thread reports through on_text
+        if not self.grip.run('Grip Object', self.work):      # returns at once, the work thread reports
+            self.phase = ''
+            self.say('Grip Object: not gripped, the arm is busy')
 
     def work(self):
         try:
@@ -99,7 +99,7 @@ class GripObject:
             self.phase = ''
 
     def finish(self, text, ok):
-        self.on_text(('Grip Object: ' if ok else 'Grip Object: not gripped. ') + str(text))
+        self.say(('Grip Object: ' if ok else 'Grip Object: not gripped. ') + str(text))
 
     def find_and_grip(self):
         grip = self.grip
@@ -115,18 +115,6 @@ class GripObject:
         grip.select.value = index
         self.on_text(f'Gripping object {index + 1} ...')
         grip.grip()
-
-    def wait_until_still(self):
-        end = time.monotonic() + 3.0
-        # Counted from the arrival: moving the arm to the imaging position took part of that time already
-        since = time.monotonic() - self.arrived_at if self.arrived_at else 0.0
-        time.sleep(max(0.0, self.SETTLE - since))
-        while time.monotonic() < end:
-            twist = getattr(self.follower, 'twist', None)
-            if twist is None or max(abs(twist[0]), abs(twist[1])) < 3.0 and abs(twist[2]) < 0.02:
-                return
-            time.sleep(0.03)
-        raise Refused('The robot does not stand still')
 
     def choose(self):
         """Index (in grip.plans) of the object at the clicked spot. Raises Refused with the reason if there is none."""

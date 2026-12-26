@@ -145,7 +145,9 @@ highest one.
 The button "Keyboard control" (on both pages) opens a large camera picture; click into it to capture the mouse.
 W A S D drive, the mouse turns the robot and tilts the camera (**looking down brings the gripper to the floor**, far up
 looks back over the arm), Q / E turn the arm, Y / C close / open the gripper, 2 looks straight ahead, Space stops,
-Esc leaves. **It moves robot and arm.** It stops when the browser is gone. Details and what to check:
+Esc leaves. A crosshair marks the middle of the picture; a right click there offers "Grip Object", "Move Here",
+"Look Here", "Put down now" and "Put down here", which drives around obstacles to the spot and sets the object down
+there (also in the context menu of the camera picture). **It moves robot and arm.** It stops when the browser is gone. Details and what to check:
 [keyboard_control.md](feature_definitions/keyboard_control.md)
 
 ### Navigation page
