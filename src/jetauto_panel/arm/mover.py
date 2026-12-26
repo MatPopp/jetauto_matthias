@@ -7,6 +7,7 @@ import time
 import numpy as np
 
 from jetauto_panel.arm.profile import Limits, profile
+from jetauto_panel.robot.board_watch import NO_ANSWER
 
 ARM = (1, 2, 3, 4, 5)
 GRIPPER = 10
@@ -88,6 +89,7 @@ class ArmMover:
             return self._read(ids)
 
     def _read(self, ids):
+        silent = list(ids)             # servos without a position, None: no answer at all
         for _ in range(4):
             done, futures = threading.Event(), []
             self.node.query_servo_positions(ids, lambda f: (futures.append(f), done.set()))
@@ -96,9 +98,15 @@ class ArmMover:
                 if response and response.success and len(response.state) == len(ids) and \
                         all(s.position for s in response.state):
                     return np.array([float(s.position[0]) for s in response.state])
+                if response and len(response.state) == len(ids):
+                    silent = [i for i, s in zip(ids, response.state) if not s.position]
+            else:
+                silent = None
             self.check_stop()
             time.sleep(0.1)
-        raise MotionError('The servos do not report their positions')
+        if silent is None:
+            raise MotionError(NO_ANSWER)
+        raise MotionError(f'No position from servo {", ".join(map(str, silent))}')
 
     def check_stop(self):
         if self.stop_event.is_set():

@@ -33,6 +33,7 @@ from jetauto_panel.navigation.mapping_services import IDLE, Mapping
 from jetauto_panel.navigation.mapping_widget import MappingWidget
 from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
+from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
 # from lidar_widget import ScanNode, LidarWidget
 from jetauto_panel.panels.camera_stream import HtmlCameraPanel, robot_host, stream_url
@@ -102,6 +103,9 @@ class RobotApp:
         self.stop_app_button = pn.widgets.Button(name="stop App")
         self.stop_app_button.on_click(self.stop_app_callback)
         self.app_functions_row = pn.Row(self.stop_app_button)
+        # On both pages, above everything else
+        self.board_alert = pn.pane.Alert('', alert_type='danger', visible=False)
+        self.board_watch = BoardWatch(ask_driver(self.arm_node), self.show_board_state).start()
 
         # self.scan_node = ScanNode()
         # self.executor.add_node(self.scan_node)
@@ -164,7 +168,7 @@ class RobotApp:
                                    self.drive_column,
                                    self.grip_column)
 
-        self.col = pn.Column(self.app_functions_row, self.operator_row)
+        self.col = pn.Column(self.board_alert, self.app_functions_row, self.operator_row)
 
         self.robot_model = RobotModel(self.map_source)
         robot_model.FOLDER.mkdir(parents=True, exist_ok=True)
@@ -174,6 +178,9 @@ class RobotApp:
         self.app = pn.serve({'/': self.col, 'navigation': self.navigation_page},
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
                             allow_websocket_origin=["*"], show=False)
+
+    def show_board_state(self, text):
+        self.board_alert.param.update(object=text, visible=bool(text))
 
     def navigation_page(self):
         """http://<robot>:22222/navigation, called for every browser page that is opened.
@@ -188,7 +195,8 @@ class RobotApp:
         views = pn.Tabs(('2D map', MapWidget(self.map_source).start().panel()))
         views.append(('3D view', WorldWidget(self.robot_model, shown=lambda: views.active == 1).start().panel()))
         maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), views)
-        return pn.Row(maps, pn.Column(keyboard.panel(), camera, stop_button, self.drive_widget.panel()))
+        return pn.Column(self.board_alert,
+                         pn.Row(maps, pn.Column(keyboard.panel(), camera, stop_button, self.drive_widget.panel())))
 
     def stop_app_callback(self, event):
         print("stop app")
@@ -196,6 +204,7 @@ class RobotApp:
 
     def shutdown(self):
         self.closing = True
+        self.board_watch.stop()
         self.keyboard.stop('the panel ends')
         # Let the drive loop send its final zero command while the node still exists
         self.drive_widget._stop_event.set()

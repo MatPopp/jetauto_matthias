@@ -17,6 +17,12 @@ whether the ROS 2 services they need are running (`src/jetauto_panel/robot/servi
 with their output in `/tmp/jetauto_bringup.log` and `/tmp/jetauto_kinematics.log`, and stopped again when the script ends.
 Services that were started by hand are never touched; the stack of `start_app_node.service` (boot) is stopped first. So steps 2 and 3 are only needed to run the stack by hand.
 
+**"The board driver does not answer"** (red box at the top of the page, `src/jetauto_panel/robot/board_watch.py`): neither the arm nor
+the wheels get commands, STOP included. End the panel and start it again; services that were started by hand have to be restarted by hand.
+The known cause, a lost reply of a servo that blocked the driver forever, is removed by a change in Hiwonder's
+`ros_robot_controller_sdk.py` (`servo_request`, time limit 0.15 s; branch `servo-reply-timeout` in `~/ros2_ws`). An update of
+Hiwonder's software can undo it, `tests/test_board_driver.py` then fails.
+
 Run each step in its own terminal (zsh, so that `~/.zshrc` sources ROS 2 Humble and `~/ros2_ws`).
 Start them in this order, every step needs the previous one.
 
