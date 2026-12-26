@@ -39,7 +39,7 @@ from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
 # from lidar_widget import ScanNode, LidarWidget
 from jetauto_panel.panels.camera_stream import HtmlCameraPanel, robot_host, stream_url
-from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS, GRIP_TOPIC
+from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS
 from jetauto_panel.robot.depth_colorizer import DepthColorizer
 
 
@@ -123,7 +123,6 @@ class RobotApp:
         self.joints_widget = JointsWidget(self.arm_node)
         self.gripper_column = pn.Column(self.usb_image_panel, self.joints_widget.panel())
 
-        self.grip_image_panel = HtmlCameraPanel(robot_host(), "8080", GRIP_TOPIC, DEPTH_OPTIONS).panel()
         self.grip_widget = GripWidget(self.arm_node, self.joints_widget)
         # "Look Here": the arm keeps the camera on the clicked object, ends with STOP, grip actions or arm input
         looker = ArmLooker(self.arm_node, self.joints_widget, self.click_target_widget.follower,
@@ -154,7 +153,7 @@ class RobotApp:
         self.click_target_widget.put_into = put_into
         self.grip_widget.stop_hooks.append(driver.stop)
         self.grip_widget.stop_hooks.append(looker.stop)
-        self.grip_column = pn.Column(self.grip_image_panel, self.grip_widget.panel())
+        self.grip_column = pn.Column(self.grip_widget.panel())
 
         # Keyboard control (feature_definitions/keyboard_control.md). STOP and grip actions end it, too
         self.keyboard = KeyboardMode(

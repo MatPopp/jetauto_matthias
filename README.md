@@ -84,12 +84,21 @@ you opened the panel through another interface than the default network, set it 
 
 ### Grip suggestions
 
-The third camera pane shows where objects could be gripped (`src/jetauto_panel/grip/suggestion_node.py`, started and stopped by the
-panel server as a process of its own). The picture itself only looks at the images and **does not move the robot**.
-The calculation (`src/jetauto_panel/grip/suggestion_fast.py`) takes about 0.2 s per image, in 6 worker processes of its own that
-the node starts. "Find grips" takes an image of its own, about 0.4 s in all. The rules are in
-[grip_conditions.md](feature_definitions/grip_conditions.md); `src/jetauto_panel/grip/suggestion.py` is the slower reference
-(1.3 s), `--ros-args -p fast:=false` makes the node use it. Let the arm stand still while the image is taken.
+"Find grips" asks `src/jetauto_panel/grip/suggestion_node.py` (started and stopped by the panel server as a process of its own) where
+the objects in one image could be gripped. It **does not move the robot**. The calculation
+(`src/jetauto_panel/grip/suggestion_fast.py`) takes about 0.2 s per image, in 6 worker processes of its own that the node starts,
+about 0.4 s in all. The rules are in [grip_conditions.md](feature_definitions/grip_conditions.md);
+`src/jetauto_panel/grip/suggestion.py` is the slower reference (1.3 s), `--ros-args -p fast:=false` makes the node use it. Let the arm
+stand still while the image is taken.
+
+The panel shows no live picture of the grips, because calculating it all the time takes computing power that the actions need.
+As a demo it runs on its own, with the web video server of step 2:
+
+```
+.venv/bin/python examples/grip_suggestion_live.py
+```
+
+and then http://<robot>:8080/stream?topic=/grip_suggestion/image&type=ros_compressed
 
 - rectangles: the two fingers seen from above, completely open, with the rank and the grip width
 - green: good, yellow: doubtful, red: not grippable (still tried)
@@ -119,8 +128,8 @@ free and the mouse on "STOP arm". The camera does not see the gripper and has no
 image is taken at the imaging position and everything after that is calculated from it.
 
 1. "Imaging position": the arm returns to the position stored in `config/grip_config.json`. The gripper stays as it is.
-2. "Find grips": takes one image and lists the objects. The picture below shows the numbers that belong to this list
-   (not the numbers of the live picture above). Gray ones are out of reach: "Go above" and "Grip" drive the robot closer first.
+2. "Find grips": takes one image and lists the objects. The picture below shows the numbers that belong to this list.
+   Gray ones are out of reach: "Go above" and "Grip" drive the robot closer first.
 3. "Go above": the completely open gripper stops about 5 cm above the object. Nothing is gripped yet.
    If it is not centered, correct with "forward", "back", "left", "right", "up", "down" (2 mm each, seen from the robot).
    The correction is saved and used for all later grips.

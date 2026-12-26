@@ -9,5 +9,3 @@ DEPTH_TOPIC = "/depth_cam/depth0/image_colorized"
 # ros_compressed: the web video server forwards the JPEGs of robot/depth_colorizer.py (topic + "/compressed")
 # as they are, without decoding and encoding them again. That keeps the delay low.
 DEPTH_OPTIONS = "&type=ros_compressed"
-# Camera image with the suggested grips from grip/suggestion_node.py, streamed in the same way
-GRIP_TOPIC = "/grip_suggestion/image"
