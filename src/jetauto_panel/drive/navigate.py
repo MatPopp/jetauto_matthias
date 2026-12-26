@@ -10,7 +10,8 @@ and `via` is a place it passes on the way without stopping.
 
 A path is searched on a grid around the obstacles (plan_path), again twice a second. The obstacles are whatever points
 are given; they are remembered for MEMORY seconds, so that they stay when the robot has turned away. A map could add its
-occupied cells here. The robot turns to where it goes and drives forwards.
+occupied cells here. The robot turns to where it goes and drives forwards. With `face` it drives in any direction (Mecanum)
+and turns towards `face` on the way, as "Grip Object" does (approach.turn_rate).
 """
 import heapq
 import math
@@ -185,12 +186,16 @@ class Navigator:
                 carrot = self.carrot(pose[:2])
                 goal = to_base(carrot, pose)[0]
                 heading = math.atan2(goal[1], goal[0])
-            if abs(heading) > 0.08:
+            if self.face is not None:          # turns towards it on the way, done when it arrives (at `via`)
+                heading = turn
+                if abs(turn) > 0.08:
+                    spin = ap.turn_rate(turn, error - self.PASSED, speed, math.hypot(self.x.v, self.y.v), L)
+            elif abs(heading) > 0.08:
                 spin = math.copysign(min(L.w_max, max(L.w_min, L.kp_w * abs(heading))), heading)
             cannot_turn = spin != 0.0 and not ap.turn_is_free(obstacles_base(obstacles, pose), spin * 2 * L.delay, L)
             if cannot_turn:                                     # it drives sideways as well
                 spin = 0.0
-            if abs(heading) <= 0.5 or cannot_turn or straight and self.face is not None:              # first turn towards it, then drive
+            if self.face is not None or abs(heading) <= 0.5 or cannot_turn:      # else: first turn towards it, then drive
                 unit = goal / max(1e-9, np.hypot(*goal))
                 velocity = [float(speed * unit[0]), float(speed * unit[1])]
 
@@ -223,9 +228,7 @@ class Navigator:
         return self.command(dt, velocity, spin, text)
 
     def command(self, dt, velocity, spin, text):
-        if math.hypot(*velocity) > 0.005 and math.hypot(self.x.v, self.y.v) < 0.005:
-            kick = min(self.limits.v_min, math.hypot(*velocity)) / math.hypot(*velocity)
-            self.x.v, self.y.v = velocity[0] * kick, velocity[1] * kick    # the wheels ignore less
+        ap.kick(self.x, self.y, velocity[0], velocity[1], self.limits.v_min)
         return ap.Command(self.x.step(velocity[0], dt), self.y.step(velocity[1], dt), self.w.step(spin, dt), text)
 
     def carrot(self, position):

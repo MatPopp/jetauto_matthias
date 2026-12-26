@@ -128,7 +128,12 @@ class Simulation(unittest.TestCase):
         self.arm.pos[10] = float(geo.opening_to_pulse(30))
         self.grip.mover.hold = self.arm.pos[10] + 90
         self.odometry = types.SimpleNamespace(pose=OdomPose(100.0, 50.0, 0.3), K=None)
-        self.put = PutInto(self.grip, None, self.odometry, None)
+        self.backed, self.blocked_behind = [], False
+
+        def straight(distance, cancelled, say, quick):
+            self.backed.append(distance)
+            return (False, 'something is behind the robot') if self.blocked_behind else (True, 'Arrived')
+        self.put = PutInto(self.grip, types.SimpleNamespace(straight=straight), self.odometry, None)
         self.said = []
         self.put.on_text = self.said.append
         self.poses = []                                       # (servos 1 - 5, still holding)
@@ -157,7 +162,12 @@ class StandingInFront(Simulation):
         self.assertEqual(self.put.last_text, PutInto.DONE, self.said)
         self.assertIsNone(self.grip.held)
         self.assertEqual(self.arm.pos[10], geo.GRIPPER_OPEN)
-        self.assertLess(np.abs(self.poses[-1][0] - pose).max(), 14)              # back where it came from
+        end = geo.tip_position(self.poses[-1][0], 30)                              # it stays up there
+        self.assertGreater(end[2] - geo.FLOOR_Z, height + 10)
+        self.assertGreater(end[0], distance)
+        self.assertEqual(len(self.backed), 1)
+        self.assertLessEqual(end[0] + 1000 * self.backed[0], distance - 40)      # backed off: out over the rim
+        self.assertLessEqual(self.backed[0], -0.10)
         thing = _held_object(held_object(), 30, held_object().target[2] - geo.FLOOR_Z)
         for q, holding in self.poses:
             points = geo.outline(q)
@@ -176,6 +186,20 @@ class StandingInFront(Simulation):
 
     def test_tall_box(self):
         self.check(RAISED, (210, 212, 250, 240))
+
+    def test_goes_back_the_way_it_came_if_something_is_behind(self):
+        self.make()
+        self.blocked_behind = True
+        self.put.start(self.spot(container(215, 65, 126, 130, 15)))
+        self.finish()
+        self.assertIn('did not back off', self.put.last_text)
+        self.assertLess(np.abs(self.poses[-1][0] - IMAGING).max(), 14)
+
+    def test_times_the_parts(self):
+        self.make()
+        self.put.start(self.spot(container(215, 65, 126, 130, 15)))
+        self.finish()
+        self.assertLessEqual({'first plan', 'over the rim', 'backing off'}, set(self.grip.mover.timing.stats))
 
     def test_lets_go_where_it_is_over_a_high_basket(self):
         now = (504, 460, 428, 175, 142)
@@ -288,7 +312,9 @@ class DriveThere(Simulation):
         self.assertIsNone(self.grip.held)
         x = np.array([t[1] for t in self.track])
         self.assertAlmostEqual(x.max(), 930 - 200, delta=30)
-        self.assertAlmostEqual(x[-1], x.max() - 100, delta=15)                        # backed off
+        released = next(q for q, holding in self.poses if not holding)
+        inside = geo.tip_position(released, 30)[0] + x.max() - 930                    # tips behind the front rim
+        self.assertAlmostEqual(x[-1], x.max() - max(100, inside + 50), delta=25)      # backed off
         # one drive: between start and arrival it does not stop
         speeds = np.array([t[2] for t in self.track[:int(x.argmax())]])
         moving = np.nonzero(speeds > 0.03)[0]
@@ -303,6 +329,17 @@ class DriveThere(Simulation):
                 self.assertGreater(beyond[:, 2].min() - geo.FLOOR_Z, self.BOX['height'] + 10, at)
         released = next(q for q, holding in self.poses if not holding)
         self.assertAlmostEqual(geo.tip_position(released, 30)[0] + x.max(), 930 + 80, delta=20)
+
+    def test_near_container_raises_the_arm_at_once(self):
+        self.make(really_at=600.0)
+        first = []
+        raise_arm = self.put.raise_arm
+        self.put.raise_arm = lambda: (first.append(self.odometry.pose.x), raise_arm())
+        self.put.start(self.spot(container(600, self.BOX['height'], self.BOX['opening'], self.BOX['width'], inside=15)))
+        self.finish()
+        self.assertEqual(self.put.last_text, 'put in', self.said)
+        self.assertEqual(len(first), 1)
+        self.assertLess(first[0], 20)
 
     def test_second_look_sees_nothing(self):
         self.go(visible=False)

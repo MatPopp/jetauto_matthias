@@ -1,4 +1,5 @@
 """What driving closer to an object needs from the drivers: the object is no obstacle, and backing off."""
+import math
 import time
 import types
 import unittest
@@ -28,6 +29,31 @@ class Obstacles(unittest.TestCase):
 
 
 @unittest.skipIf(SpotDriver is None, 'ROS 2 is not sourced')
+class AngledStart(unittest.TestCase):
+    """Driving up to a container from 19 degrees off, as recorded on the robot (navigate.py with `face`)."""
+
+    def test_drives_and_turns_at_once(self):
+        rim = [(0.65, y) for y in np.linspace(-0.15, 0.15, 7)]             # the front of the container, facing x
+        navigator = navigate.Navigator(face=0.0, via=(0.25, 0.0), known=rim)
+        x, y, yaw, dt = 0.0, 0.0, math.radians(-19), 0.05
+        track = []
+        for i in range(200):
+            goal = (0.25, 0.0) if navigator.via is not None else (0.45, 0.0)
+            command = navigator.step(dt, (x, y, yaw), goal, np.array([(-2.0, 0.0)]), 0.0, i * dt)
+            if command.done:
+                break
+            c, s = math.cos(yaw), math.sin(yaw)
+            x, y = x + dt * (c * command.vx - s * command.vy), y + dt * (s * command.vx + c * command.vy)
+            yaw += dt * command.wz
+            track.append((math.hypot(command.vx, command.vy), command.wz, yaw))
+        self.assertTrue(command.ok, command.text)
+        self.assertGreater(track[5][0], 0.02)                              # no turning on the spot first
+        self.assertGreater(track[5][1], 0.05)
+        self.assertGreaterEqual(min(t[2] for t in track), math.radians(-20))
+        self.assertLess(abs(yaw), 0.1)
+        self.assertLess(math.dist((x, y), (0.45, 0.0)), 0.04)
+
+
 class Back(unittest.TestCase):
     def test_refuses_if_something_is_behind(self):
         node = FakeDriveNode()

@@ -154,6 +154,8 @@ the servos off. Sliders and joysticks of the arm are ignored while one of these 
 The calculation is in `src/jetauto_panel/grip/plan.py` (way of the gripper) and `src/jetauto_panel/arm/geometry.py` (arm, camera and
 gripper, from the URDF). Not considered: other objects beside the way of the gripper, except that it passes above the
 highest one.
+For "Put into / behind" the planning runs in a process of its own (`grip/planner.py`): in the panel's process it would share
+one processor core with the camera and sensor messages and take more than ten times as long.
 
 ### Keyboard control
 

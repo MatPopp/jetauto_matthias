@@ -4,10 +4,11 @@
     put_into.start(spot)          # tracking/click_target.py: Spot with its `rim` (grip/container.py)
 
 If the arm does not reach it from here, the robot drives up to the container in one go: first to a place before it, so that it
-is square to the rim. While it passes there it looks at the rim again and raises the arm. Then over the rim, down, open and back the same way, because afterwards
+is square to the rim. While it passes there it looks at the rim again and raises the arm. Then over the rim, down, open and backs off with the arm up, because afterwards
 nothing else knows that there is a container. The sequence around it: grip/action.py, PutAction. See
 feature_definitions/put_into.md.
 """
+import json
 import math
 import threading
 import time
@@ -19,6 +20,7 @@ from jetauto_panel.arm.mover import Refused
 from jetauto_panel.arm.profile import profile
 from jetauto_panel.grip.action import PutAction
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
+from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.plan import TOO_HIGH, place_to_stand, plan_let_go_here, plan_put_into, reach_of_rim
 from jetauto_panel.tracking import menu
 from jetauto_panel.tracking import object_tracker as tracking
@@ -31,7 +33,8 @@ LOOK_AGAIN = 700.0       # mm: a rim that was nearer when it was clicked is know
 OFF = 60.0               # mm the second look may differ from the first
 HELD_THINGS = 260.0      # mm from the camera: nearer readings belong to the held object
 LOWER = 40.0             # mm: the camera looks this far below the rim, so that the held object does not cover it
-BACK = 0.10              # m back at the end
+BACK = 0.10              # m back at the end, at least
+CLEAR = 0.05             # m the gripper ends up before the front rim, after backing off
 
 
 class PutInto(PutAction):
@@ -41,6 +44,7 @@ class PutInto(PutAction):
 
     def __init__(self, *args):
         super().__init__(*args)
+        self.planner = Planner()                # the app gives it one with a process of its own
         self.rim = self.seen_from = None        # the rim, and the pose of the robot when it was measured
         self.stand = None                       # mm: as place_to_stand says
         self.note = ''                          # what the user should know at the end
@@ -66,7 +70,7 @@ class PutInto(PutAction):
         """Text for a click: can the arm do it?"""
         grip = self.grip
         now = grip.mover.read()
-        return reach_of_rim(grip.held, rim, now, grip.config['correction_mm'])
+        return self.planner.call(reach_of_rim, grip.held, rim, now, grip.config['correction_mm'])
 
     def rim_now(self):
         """The rim seen from where the robot stands now."""
@@ -76,8 +80,13 @@ class PutInto(PutAction):
         grip = self.grip
         self.say('Planning ...')
         rim, now, correction = self.rim_now(), grip.mover.arm, grip.config['correction_mm']
-        plan = plan_put_into(grip.held, rim, now, correction)
-        return plan_let_go_here(grip.held, rim, now, correction) or plan if plan.problem else plan
+        self.log_input('plan', rim)
+        plan = self.calculate(plan_put_into, grip.held, rim, now, correction)
+        return self.calculate(plan_let_go_here, grip.held, rim, now, correction) or plan if plan.problem else plan
+
+    def calculate(self, function, *args):
+        """A planning function of grip/plan.py. STOP ends the waiting for it."""
+        return self.planner.call(function, *args, check=self.grip.mover.check_stop)
 
     # ------------------------------------------------------------ driving there
 
@@ -86,25 +95,45 @@ class PutInto(PutAction):
 
     def where_to_stand(self):
         grip = self.grip
-        found = place_to_stand(grip.held, self.rim, grip.mover.arm, grip.config['correction_mm'])
+        self.log_input('where to stand', self.rim)
+        found = self.calculate(place_to_stand, grip.held, self.rim, grip.mover.arm, grip.config['correction_mm'])
         if found is None:
             raise Refused(f'The rim is {self.rim.height / 10:.0f} cm high, {TOO_HIGH}')
         self.stand, self.raised_plan = found
+
+    def log_input(self, what, rim):
+        """What the planner gets, so that a slow or failed plan can be calculated again elsewhere."""
+        grip, held = self.grip, self.grip.held
+        data = {'rim': {k: v for k, v in vars(rim).items() if k != 'pixels'},
+                'arm': None if grip.mover.arm is None else [round(float(v), 1) for v in grip.mover.arm],
+                'held': {'width': held.grip['width'], 'tilt': held.tilt, 'top': held.top, 'target': held.target,
+                         'path': held.path[1:]}}
+        grip.node.get_logger().info(f'Put into input ({what}): ' + json.dumps(
+            data, default=lambda v: v.tolist() if hasattr(v, 'tolist') else str(v)))
 
     def approach(self, target):
         """The arm is raised in a thread of its own while the robot drives."""
         arm = threading.Thread(target=self.raise_arm, daemon=True)
 
         def passing():
-            self.look_again()
-            if self.trouble is None:
+            if arm.ident is None:
+                self.look_again()
+                if self.trouble is None:
+                    arm.start()
+
+        def setting_off():
+            """At once if there is nothing to look at again and the rim is not too near to move the arm."""
+            rim = self.rim_now()
+            before = rim.point[0] * math.cos(rim.direction) + rim.point[1] * math.sin(rim.direction)
+            if self.rim.distance < LOOK_AGAIN and before >= WAITS:
                 arm.start()
-        self.passing = passing
+        self.passing, self.setting_off = passing, setting_off
         try:
             ok, reason = self.look_and_drive(target)
         finally:
             if arm.ident is not None:
-                arm.join()
+                with self.grip.mover.timing.measure('waiting for the arm'):
+                    arm.join()
         if self.trouble is not None:
             raise self.trouble
         self.check_drive(ok, reason)
@@ -124,6 +153,7 @@ class PutInto(PutAction):
             up = self.raised.is_set()
             place = rim.place(-(self.stand if up else max(WAITS, self.stand)), rim.sidewards())
             return _metres(place, pose), pose.yaw + rim.direction, rim.place(0.0, rim.sidewards())[0] / 1000.0 - 0.05, not up
+        self.setting_off()
         via = _metres(rim.place(-min(BEFORE, max(NEAREST, far)), rim.sidewards()), pose)
         return self.driver.drive_up(via, goal, self.passing, known, lambda: cancelled() or self.trouble is not None, self.say)
 
@@ -193,19 +223,23 @@ class PutInto(PutAction):
         grip.hovering = None
         start = np.array(mover.arm, float)
         self.say('Putting it in ...' if plan.reaches_middle else 'Putting it in, not in the middle: the arm does not reach further ...')
-        self.move([*plan.way, plan.path[1]], plan)
-        self.arrive()
-        grip.release()
-        if self.has_driven:
+        with mover.timing.measure('over the rim'):
+            self.move([*plan.way, plan.path[1]], plan)
+            self.arrive()
+            grip.release()
             self.move([plan.path[0]], plan)
-            ok, reason = self.driver.straight(-BACK, mover.stop_event.is_set, self.say, quick=True)
-            mover.check_stop()
-            if ok:
-                grip.travel(grip.config['imaging_pose'], geo.pulse_to_opening(geo.GRIPPER_OPEN), settle=False)
-            else:
+        # The arm stays up there. The robot backs off until the gripper is out over the front rim: whatever moves the
+        # arm next does not know that there is a container
+        with mover.timing.measure('backing off'):
+            ok, reason = self.driver.straight(-max(BACK, plan.inwards / 1000.0 + CLEAR), mover.stop_event.is_set,
+                                              self.say, quick=True)
+        mover.check_stop()
+        if not ok:
+            if self.has_driven:
                 self.note += f' (did not back off: {reason}. The arm is still above it)'
-        else:
-            self.move([plan.path[0], *reversed(plan.way[:-1]), start], plan)
+            else:                                                       # the way it came is known to be free
+                self.move([*reversed(plan.way[:-1]), start], plan)
+                self.note += f' (did not back off: {reason})'
         grip.say('Put in.')
 
     def arrive(self, seconds=0.6):

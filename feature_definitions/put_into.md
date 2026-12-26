@@ -97,6 +97,16 @@ If the arm reaches the container from where the robot stands, it does not drive.
 4. It stops with the rim 20 cm ahead of its middle (4 cm before its front), or 18 cm if the arm only gets over it from there.
    From the place on, the container is no obstacle for the lidar, what is in front of it still is.
 
+While it drives to the place before the container, the robot turns towards the container at the same time and drives in any
+direction (Mecanum), as "Grip Object" does. The arm rises as soon as the robot sets off if no second look is needed (rim
+nearer than 70 cm when clicked) and the robot is at least 33 cm before the rim, otherwise when it passes that place.
+
+The panel's timing line shows how long each part took.
+
+The planning calculations (where to stand, the way over the rim, whether a click is within reach) run in a process of
+their own (`grip/planner.py`), so that they have a processor core to themselves. In the panel's process they share one
+with the camera and sensor messages and take more than ten times as long. STOP ends the waiting for a plan.
+
 ### 4. Over the rim and back
 
 1. After driving up, the arm is above the rim already. Without driving it goes there first.
@@ -105,8 +115,9 @@ If the arm reaches the container from where the robot stands, it does not drive.
    If there is no such way, but the arm holds the object over the opening already (tips at least 2 cm behind the front rim and
    above it), it is lowered as far as possible and let go there. This happens at high containers: the arm is at the end of its
    reach, and the robot stops up to 2.5 cm off.
-3. Open. As soon as the fingers are away from the object, back the same way. If the robot has driven, it backs off 10 cm
-   and the arm goes to the imaging position, otherwise the arm returns to where it was.
+3. Open. As soon as the fingers are away from the object, up again, and the arm stays there. The robot backs off until
+   the gripper is 5 cm before the front rim, at least 10 cm, because nothing else knows about the container. If it cannot
+   back off (something behind): after a drive the arm stays above the container, without one it goes back the way it came.
 
 The arm moves in one go through its waypoints and does not wait until it stands still. What it has to reach is checked
 continuously: the arm at the bottom, the fingers when opening.

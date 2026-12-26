@@ -112,13 +112,17 @@ class PutAction(Action):
         grip.mover.start()
         if not grip.is_holding():
             raise Refused(f'Nothing to put down: {grip.empty_reason}')
-        plan = self.plan(target)
+        timed = grip.mover.timing.measure       # how long each part takes: in the timing line of the panel
+        with timed('first plan'):
+            plan = self.plan(target)
         if plan.problem:
-            self.before_drive(plan, target)
+            with timed('where to stand'):
+                self.before_drive(plan, target)
             self.approach(target)
             grip.mover.started = False          # the arm has been moved by the looker
             grip.mover.start()
-            plan = self.plan(target)
+            with timed('plan after arriving'):
+                plan = self.plan(target)
             if plan.problem:
                 raise Refused(f'Arrived, but the arm cannot put it there: {plan.problem}')
         self.release(plan)
@@ -144,13 +148,15 @@ class PutAction(Action):
     def look_and_drive(self, target):
         """Drives to the spot while the camera stays on it. Returns (arrived, reason)."""
         grip, looker = self.grip, self.looker
-        self.clear_the_way(target)
+        with grip.mover.timing.measure('lifting before the drive'):
+            self.clear_the_way(target)
         on_end, ended = looker.on_end, []
         self.odometry.aim_at(target)            # the camera picture shows it, by odometry alone
         looker.on_end = lambda reason: None if reason == self.SEEN else ended.append(reason)
         try:
             looker.start(inside_grip=True)
-            ok, reason = self.drive(target, lambda: grip.mover.stop_event.is_set() or bool(ended))
+            with grip.mover.timing.measure('driving'):
+                ok, reason = self.drive(target, lambda: grip.mover.stop_event.is_set() or bool(ended))
             if ended and not grip.mover.stop_event.is_set():
                 ok, reason = False, f'the arm stopped looking ({ended[0]})'
             return ok, reason

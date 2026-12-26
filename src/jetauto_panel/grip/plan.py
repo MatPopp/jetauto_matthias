@@ -6,7 +6,7 @@ No ROS and no robot motion in here. Everything is planned from the one image, be
 the gripper nor measures depth close to an object: after the image the arm moves blindly. Lengths in mm.
 """
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -150,6 +150,29 @@ class PutIntoConfig:
     steep: float = 0.5             # mm of a lower release that one degree of tilt is worth
 
 
+# GripPlan.free of a put-into plan. Not closures: a plan comes back from another process (grip/planner.py)
+
+@dataclass(eq=False)
+class _Clear:
+    """Are the arm and the held object at these servo positions clear of the floor, the robot and the container?"""
+    thing: np.ndarray          # the held object in the gripper frame
+    rim: object                # container.Rim, shifted by the correction
+    reach: float
+    floor_z: float
+    lift: np.ndarray           # the correction in height
+    above: float               # clearance above the rim
+    beside: float              # ... and beside the walls
+
+    def __call__(self, q, above=None, beside=None):
+        points = np.concatenate([geo.outline(q), (self.thing @ geo.gripper_pose(q).T)[:, :3]]) - self.lift
+        return not geo.collision(q, self.reach, self.floor_z, 3.0, 3.0) and not self.rim.touches(
+            points, self.beside if beside is None else beside, self.above if above is None else above)
+
+
+def _anywhere(q):
+    return True
+
+
 def plan_put_into(held, rim, now, correction=(0, 0, 0), config=None, with_way=True):
     """The way to put what was gripped with `held` (GripPlan) into the container (grip/container.py: Rim).
 
@@ -176,15 +199,13 @@ def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear):
     rim = rim.moved(shift=correction[:2])
     lift = np.array([0, 0, correction[2]])
 
-    def free(q, above=clear, beside=clear):
-        points = np.concatenate([geo.outline(q), (thing @ geo.gripper_pose(q).T)[:, :3]]) - lift
-        return not geo.collision(q, reach, floor_z, 3.0, 3.0) and not rim.touches(points, beside, above)
+    free = _Clear(thing, rim, reach, floor_z, lift, clear, clear)
 
     closing = np.array([math.cos(rim.direction), math.sin(rim.direction), 0.0])
     start = np.array(held.path[1], float)
     start[4] = now[4]
     plan = GripPlan(held.grip, top=held.top, close_pulse=held.close_pulse, image_pulses=held.image_pulses,
-                    highest_z=held.highest_z, closing_deg=math.degrees(rim.direction) % 180, free=lambda q: free(q, 5.0, 5.0))
+                    highest_z=held.highest_z, closing_deg=math.degrees(rim.direction) % 180, free=replace(free, above=5.0, beside=5.0))
     sidewards = rim.sidewards()
     middle = rim.opening / 2 if rim.opening else cfg.behind_edge
     reason, ways, blocked = 'out of reach', None, 0
@@ -251,9 +272,7 @@ def plan_let_go_here(held, rim, now, correction=(0, 0, 0), config=None):
     thing = _held_object(held, width, held.target[2] - geo.FLOOR_Z)
     seen = rim.moved(shift=correction[:2])
 
-    def free(q):
-        points = np.concatenate([geo.outline(q), (thing @ geo.gripper_pose(q).T)[:, :3]]) - lift
-        return not geo.collision(q, reach, geo.FLOOR_Z + correction[2], 3.0, 3.0) and not seen.touches(points, clear, clear)
+    free = _Clear(thing, seen, reach, geo.FLOOR_Z + correction[2], lift, clear, clear)
 
     lowest = now
     for z in np.arange(tips[2] - cfg.step, geo.FLOOR_Z, -cfg.step):
@@ -263,7 +282,7 @@ def plan_let_go_here(held, rim, now, correction=(0, 0, 0), config=None):
         lowest = q
     return GripPlan(held.grip, top=held.top, target=tuple(geo.tip_position(lowest, width) - correction), tilt=tilt,
                     close_pulse=held.close_pulse, image_pulses=held.image_pulses, highest_z=held.highest_z,
-                    path=[now, lowest], inwards=float(inwards), free=lambda q: True)
+                    path=[now, lowest], inwards=float(inwards), free=_anywhere)
 
 
 SMALL = GripPlan({'width': 30.0}, top=(200.0, 0.0, geo.FLOOR_Z + 30), target=(200.0, 0.0, geo.FLOOR_Z + 15),

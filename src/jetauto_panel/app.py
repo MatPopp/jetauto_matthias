@@ -22,6 +22,7 @@ from jetauto_panel.drive.keyboard_actions import KeyboardActions
 from jetauto_panel.drive.keyboard_mode import KeyboardMode
 from jetauto_panel.drive.spot_driver import SpotDriver
 from jetauto_panel.grip.plan import arm_and_object
+from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.put_here import PutHere
 from jetauto_panel.grip.put_into import PutInto
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
@@ -149,6 +150,7 @@ class RobotApp:
         self.click_target_widget.put_here = put_here
         # "Put into / behind": drive up to a container and over its rim
         put_into = PutInto(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
+        put_into.planner = self.planner = Planner(processes=True).warm_up()
         put_into.on_text = lambda text: tell(f'{PutInto.NAME}: {text}')
         self.click_target_widget.put_into = put_into
         self.grip_widget.stop_hooks.append(driver.stop)
@@ -223,6 +225,7 @@ class RobotApp:
         self.mapping.stop(wait=True)
         self.app.stop()
         self.stop_grip_suggestions()
+        self.planner.close()
         self.arm_node.destroy_node()
         self.drive_node.destroy_node()
         self.depth_node.destroy_node()

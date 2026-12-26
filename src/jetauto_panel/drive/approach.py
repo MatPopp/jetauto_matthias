@@ -97,6 +97,25 @@ class Axis:
         self.v = self.a = 0.0
 
 
+def turn_rate(turn_left, to_done, speed, moving, limits):
+    """rad/s to turn by `turn_left` while driving: spread so that it is done after `to_done` m of the way.
+    speed: what is wanted now, moving: how fast it is already (m/s). Standing, it turns as fast as it may."""
+    L = limits
+    spin = min(L.w_max, L.kp_w * abs(turn_left), math.sqrt(2 * L.brake_w * abs(turn_left)))
+    if speed > 0 and to_done > 0.02:
+        spin = min(spin, abs(turn_left) * max(moving, 0.5 * speed) / to_done)
+    if speed == 0:                  # while it drives, the wheels turn anyway
+        spin = max(spin, L.w_min)
+    return math.copysign(spin, turn_left)
+
+
+def kick(x, y, vx, vy, v_min):
+    """The chassis does not move below about 4 cm/s: from standing, the axes do not wait for the ramp to get there."""
+    push = math.hypot(vx, vy)
+    if push > 0.005 and math.hypot(x.v, y.v) < 0.005:
+        x.v, y.v = vx * min(v_min, push) / push, vy * min(v_min, push) / push
+
+
 def lidar_points(ranges, angle_min, angle_increment, range_min=0.1, range_max=4.0):
     """Points (n, 2) of a LaserScan in base_link. The lidar looks backwards: its angle 0 points to the rear."""
     ranges = np.asarray(ranges, float)
@@ -250,13 +269,7 @@ class Approach:
             speed = max(speed, L.v_min)
         spin = 0.0
         if self.turning:
-            spin = min(L.w_max, L.kp_w * abs(turn_left), math.sqrt(2 * L.brake_w * abs(turn_left)))
-            to_half = left - self.half
-            if speed > 0 and to_half > 0.02:
-                spin = min(spin, abs(turn_left) * max(math.hypot(self.x.v, self.y.v), 0.5 * speed) / to_half)
-            if speed == 0:                  # while it drives, the wheels turn anyway
-                spin = max(spin, L.w_min)
-            spin = math.copysign(spin, turn_left)
+            spin = turn_rate(turn_left, left - self.half, speed, math.hypot(self.x.v, self.y.v), L)
         if not seen:
             speed *= L.lost_slow
             spin *= L.lost_slow
@@ -297,11 +310,7 @@ class Approach:
         else:
             self.blocked = 0.0
 
-        push = math.hypot(wanted[0], wanted[1])
-        if push > 0.005 and math.hypot(self.x.v, self.y.v) < 0.005:
-            # the chassis does not move below about 4 cm/s: do not wait for the ramp to get there
-            kick = min(L.v_min, push) / push
-            self.x.v, self.y.v = wanted[0] * kick, wanted[1] * kick
+        kick(self.x, self.y, wanted[0], wanted[1], L.v_min)
         vx, vy, wz = self.x.step(wanted[0], dt), self.y.step(wanted[1], dt), self.w.step(wanted[2], dt)
         self.sent.append((dt, vx, vy, wz))
         while sum(c[0] for c in self.sent[1:]) >= L.delay:

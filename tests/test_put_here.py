@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.arm.mover import Refused
+from jetauto_panel.arm.mover import Refused, Timing
 from jetauto_panel.drive import navigate
 from jetauto_panel.grip.plan import GripPlan, arm_and_object, plan_place
 from jetauto_panel.grip.put_here import PutHere, check_spot
@@ -182,7 +182,7 @@ class Mover:
     arm, gripper = np.array(IMAGING, float), 450.0
 
     def __init__(self):
-        self.stop_event = threading.Event()
+        self.stop_event, self.timing = threading.Event(), Timing()
 
     def start(self):
         pass
