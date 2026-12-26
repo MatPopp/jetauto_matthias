@@ -19,6 +19,8 @@ the web video server forwards it as it is (stream type ros_compressed), without 
 
     python -m jetauto_panel.robot.depth_colorizer
 """
+import array
+
 import cv2
 import numpy as np
 import rclpy
@@ -108,7 +110,8 @@ class DepthColorizer(Node):
             out = CompressedImage()
             out.header = msg.header
             out.format = 'jpeg'
-            out.data = jpeg.tobytes()
+            # as an array: given bytes, the message checks every one of them in Python
+            out.data = array.array('B', jpeg.tobytes())
             self.pub.publish(out)
         except Exception as e:
             self.get_logger().warn(f'Depth image error: {e}', throttle_duration_sec=5.0)
