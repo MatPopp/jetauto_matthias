@@ -35,7 +35,7 @@ heading turns while it stands.
 
 ## Steps
 
-- [ ] 1. 2D mapping starts with the panel
-- [ ] 2. The last map is saved, found again and continued
-- [ ] 3. "New map" and "Open"
-- [ ] 4. Small map: 10 cm rule, "Update map", "Find the robot", "Redraw map"
+- [x] 1. 2D mapping starts with the panel
+- [x] 2. The last map is saved, found again and continued
+- [x] 3. "New map" and "Open"
+- [x] 4. Small map: 10 cm rule, "Update map", "Find the robot", "Redraw map"
