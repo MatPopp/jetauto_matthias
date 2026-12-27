@@ -1,6 +1,6 @@
 # GUI rework: preview strip and one large view
 
-State: steps 1 to 3 are accepted, step 4 is open.
+State: implemented, steps 1 to 4 are accepted.
 
 ## Goal and use case
 
@@ -72,9 +72,10 @@ both pictures, and the texts of a click are below both.
 
 ### Step 4: Clean up
 
-- [ ] accepted
+- [x] accepted
 
-What: remove unused code of the old pages, update the documentation of the navigation page.
+What: remove unused code of the old pages (the second STOP button below the camera picture, the unused `VideoWidget`),
+update the documentation of the maps.
 
 ## Assumptions and limitations
 

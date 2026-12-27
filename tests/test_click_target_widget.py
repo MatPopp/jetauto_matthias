@@ -176,7 +176,7 @@ class ClickOnTheImage(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertEqual(calls, ['follow', 'drive'])
-        self.w.stop_button.clicks += 1
+        self.w.stop_all()                                    # the STOP button of the page
         self.assertEqual(calls[2:], ['driver stop', 'looker stop'])
         self.assertEqual(self.w.status.object, 'STOP')
 
@@ -193,7 +193,7 @@ class ClickOnTheImage(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertEqual(calls, ['follow', 'grip object'])
-        self.w.stop_button.clicks += 1
+        self.w.stop_all()                                    # the STOP button of the page
         self.assertEqual(calls[2:], ['grip stop'])
 
     def test_a_refusal_of_the_driver_is_shown(self):

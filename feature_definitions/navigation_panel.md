@@ -7,8 +7,8 @@ views "2D map" and "3D map" of the panel. The steps below describe them as they 
 
 ## Goal and use case
 
-The vendor's examples build 2D maps (lidar) and 3D worlds (RTAB-Map), but show them only in RViz. This page shows both in
-the browser, `http://<robot-ip>:22222/navigation`, together with the camera picture and the drive joysticks. The 3D view
+The vendor's examples build 2D maps (lidar) and 3D worlds (RTAB-Map), but show them only in RViz. The panel shows both in
+the browser, as the views "2D map" and "3D map", with the drive joysticks and the mapping buttons beside them. The 3D view
 (three.js) also shows the model of the robot at its real place, with the arm in its present pose.
 
 ## Steps

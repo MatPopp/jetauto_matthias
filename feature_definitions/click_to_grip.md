@@ -162,7 +162,7 @@ You check: an object 0.5-1 m away, "Move Here".
 
 Driving style: it drives straight at the object from the first moment (starting at the minimum speed of 4 cm/s, the
 chassis does not move below) and turns at the same time; the turn is spread so that the robot faces the object when
-half of the distance is done. Notes (as built): "Move Here" in the menu; the red button "STOP robot and arm" under the picture, "STOP arm" of the grip
+half of the distance is done. Notes (as built): "Move Here" in the menu; the red button "STOP robot and arm" at the top of the page, "STOP arm" of the grip
 panel, a touch of a drive or arm joystick or slider, and a grip action all end it. It ends by itself when it has
 arrived (the arm gets 1.5 s to settle, then the arm and drive joysticks work again), when the lidar sees something in
 the way (it slows down in front of it, stops only if the body plus 1 cm would hit it, and gives up after 1 s

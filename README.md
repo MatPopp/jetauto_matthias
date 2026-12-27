@@ -169,7 +169,7 @@ Esc leaves. Holding Ctrl moves the crosshair instead of the robot. A crosshair m
 there (also in the context menu of the camera picture). **It moves robot and arm.** It stops when the browser is gone. Details and what to check:
 [keyboard_control.md](feature_definitions/keyboard_control.md)
 
-### Navigation page
+### Maps
 
 The view "2D map" shows the map with the robot and the lidar points.
 

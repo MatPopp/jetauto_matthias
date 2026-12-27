@@ -2,7 +2,7 @@
 
     python -m jetauto_panel.navigation.map_widget          # only the map, on port 22221
 
-For a map, a mapping program must run. On the navigation page of the panel there are buttons for it, by hand it is:
+For a map, a mapping program must run. Beside the view "2D map" of the panel there are buttons for it, by hand it is:
     ros2 launch ~/ros2_ws/src/slam/launch/include/slam_base.launch.py
 """
 import numpy as np

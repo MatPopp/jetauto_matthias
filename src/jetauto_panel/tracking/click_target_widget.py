@@ -76,8 +76,6 @@ class ClickTargetWidget:
         self.text = pn.pane.Str('Click on something to see where it is.', sizing_mode='stretch_width',
                                 styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
         self.status = pn.pane.Str('', sizing_mode='stretch_width', styles={'font-family': 'monospace'})
-        self.stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)          # not shown: the page has one at the top
-        self.stop_button.on_click(lambda event: self.stop_all())
         self.col = pn.Column(self.camera, self.status, self.text, sizing_mode='stretch_width')
         self.depth_col = None
         if self.depth_camera is not None:                  # the same texts below the depth picture

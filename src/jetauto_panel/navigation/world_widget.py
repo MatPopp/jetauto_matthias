@@ -1,4 +1,4 @@
-"""The 3D view of the navigation page: the robot at its place, with the arm as it was commanded, in the 3D map.
+"""The view "3D map" of the panel: the robot at its place, with the arm as it was commanded, in the 3D map.
 
 All poses come from tf. robot_state_publisher calculates them from the servo positions that were *sent*: the model shows
 neither that the arm is still on its way nor that it sags.

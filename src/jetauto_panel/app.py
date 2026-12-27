@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 # encoding: utf-8
-import io
 import signal
 import subprocess
 import sys
 
-import cv2
-import numpy as np
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
-from sensor_msgs.msg import Image
 
 import panel as pn
 
@@ -38,7 +34,6 @@ from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
-# from lidar_widget import ScanNode, LidarWidget
 from jetauto_panel.panels.camera_stream import robot_host, stream_url
 from jetauto_panel.panels.slide_view import SlideView
 from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS
@@ -67,7 +62,7 @@ class RobotApp:
         self.executor.add_node(self.arm_node)
         self.executor.add_node(self.drive_node)
         self.executor.add_node(self.depth_node)
-        self.map_source = MapSource()  # map, lidar and robot position for the navigation page
+        self.map_source = MapSource()  # map, lidar and robot position for the maps
         self.executor.add_node(self.map_source)
 
         self.build_panel()
@@ -113,10 +108,6 @@ class RobotApp:
         self.board_alert = pn.pane.Alert('', alert_type='danger', visible=False)
         self.board_watch = BoardWatch(ask_driver(self.arm_node), self.show_board_state).start()
 
-        # self.scan_node = ScanNode()
-        # self.executor.add_node(self.scan_node)
-        # self.lidar_widget = LidarWidget(self.scan_node).panel()
-        # self.astra_image_panel = VideoWidget(self.drive_node, RGB_TOPIC).panel()
         # the RGB pane: a click shows where the spot is (see feature_definitions/click_to_grip.md)
         rgb_url = stream_url(robot_host(), "8080", RGB_TOPIC)
         depth_url = stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)
@@ -247,58 +238,6 @@ class RobotApp:
         self.depth_node.destroy_node()
         self.map_source.destroy_node()
         rclpy.try_shutdown()
-
-
-class VideoWidget:
-    """Shows a ROS image topic by encoding every frame as JPEG. Currently unused, the
-    HtmlCameraPanel streams from the web video server instead."""
-
-    def __init__(self, ros_node, image_topic, streaming=True):
-        self.node = ros_node
-        self.image_topic = image_topic
-        self.streaming = streaming
-        self.node.create_subscription(Image, self.image_topic, self.process_image, 1)
-        self.build_panel()
-
-    def process_image(self, msg):
-        if self.streaming:
-            try:
-                # convert sensor_msgs/Image to OpenCV Image
-                rgb_image = np.ndarray(shape=(msg.height, msg.width, 3), dtype=np.uint8, buffer=msg.data)  # raw RGB frame
-                image = cv2.cvtColor(rgb_image, cv2.COLOR_RGB2BGR)
-                is_success, buffer = cv2.imencode(".jpg", image)
-                self.usb_image_io = io.BytesIO(buffer)
-                self.update_image()
-
-            except Exception as err:
-                self.node.get_logger().warn(f'Image error: {err}', throttle_duration_sec=5.0)
-
-    def start_callback(self, event):
-        self.streaming = True
-
-    def stop_callback(self, event):
-        self.streaming = False
-
-    def build_panel(self):
-        self.start_button = pn.widgets.Button(name="Start")
-        self.start_button.on_click(self.start_callback)
-
-        self.stop_button = pn.widgets.Button(name="Stop")
-        self.stop_button.on_click(self.stop_callback)
-
-        self.row = pn.Row(self.start_button, self.stop_button)
-        self.image_pane = pn.pane.image.PNG(width=640, height=480)
-        self.col = pn.Column(self.row, self.image_pane)
-
-    def update_image(self):
-        try:
-            self.image_pane.object = self.usb_image_io
-
-        except Exception as e:
-            self.node.get_logger().warn(f'Image update error: {e}', throttle_duration_sec=5.0)
-
-    def panel(self):
-        return self.col
 
 
 def main():
