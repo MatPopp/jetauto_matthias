@@ -7,7 +7,7 @@ For a map, a mapping program must run. Beside the view "2D map" of the panel the
 """
 import numpy as np
 import panel as pn
-from bokeh.models import ColumnDataSource, LinearColorMapper, Range1d
+from bokeh.models import ColumnDataSource, CustomJS, LinearColorMapper, Range1d
 from bokeh.plotting import figure
 
 from jetauto_panel.navigation import conversions as conv
@@ -21,6 +21,28 @@ NO_ROBOT = 'The position of the robot is not known (is the robot stack running?)
 # free = white ... occupied = black, not seen yet = gray blue
 PALETTE = ['#%02x%02x%02x' % ((255 - round(v * 2.35),) * 3) for v in range(101)] + ['#c3ccd6']
 
+# the height of the large map: what the window leaves below the top row and the mode buttons
+LARGE_HEIGHT = 'max(320px, calc(100vh - 210px))'
+
+# A metre stays as long across as down, whatever the shape of the plot: the longer side shows more. The shorter side
+# keeps what it showed, so the map grows and shrinks with the plot.
+SAME_SCALE = """
+    if (plot.same_scale_waits) return
+    plot.same_scale_waits = true
+    setTimeout(() => {          // the ranges are changed one end after the other: wait until all are done
+        plot.same_scale_waits = false
+        const w = plot.inner_width, h = plot.inner_height
+        if (!w || !h) return
+        const x = plot.x_range, y = plot.y_range
+        const dx = x.end - x.start, dy = y.end - y.start
+        const scale = Math.min(dx, dy) / Math.min(w, h)
+        if (Math.abs(dx - scale * w) < 1e-3 * dx && Math.abs(dy - scale * h) < 1e-3 * dy) return
+        const cx = (x.start + x.end) / 2, cy = (y.start + y.end) / 2
+        x.setv({start: cx - scale * w / 2, end: cx + scale * w / 2})
+        y.setv({start: cy - scale * h / 2, end: cy + scale * h / 2})
+    }, 0)
+"""
+
 
 class MapWidget:
     """One per browser page (the zoom belongs to the page). Create it in the function that builds the page."""
@@ -29,8 +51,9 @@ class MapWidget:
     MARGIN = 0.5               # m around the map
     AROUND = 3.0               # m around the robot, without a map
 
-    def __init__(self, source, width=700, height=700, preview=False, shown=lambda: True):
-        """preview: only the map, small, without axes and tools, and less often up to date."""
+    def __init__(self, source, width=700, height=700, preview=False, shown=lambda: True, fill=False):
+        """preview: only the map, small, without axes and tools, and less often up to date.
+        fill: as wide as the page leaves room and as high as the window, width and height are not used."""
         self.source, self.shown = source, shown      # shown: False while another view is chosen
         if preview:
             self.PERIOD_MS, self.MAP_EVERY = 1000, 2
@@ -46,6 +69,17 @@ class MapWidget:
                       tools='pan,wheel_zoom,reset', active_scroll='wheel_zoom', x_axis_label='x [m]',
                       y_axis_label='y [m]', background_fill_color=PALETTE[conv.UNKNOWN])
         plot.toolbar.logo = None
+        size = {}
+        if fill:
+            plot.sizing_mode = 'stretch_width'
+            plot.styles = {'height': LARGE_HEIGHT}
+            size = dict(sizing_mode='stretch_width')
+            same = CustomJS(args=dict(plot=plot), code=SAME_SCALE)
+            for name in ('inner_width', 'inner_height'):
+                plot.js_on_change(name, same)
+            for range_ in (self.x_range, self.y_range):
+                range_.js_on_change('start', same)
+                range_.js_on_change('end', same)
         plot.image(image='image', x='x', y='y', dw='dw', dh='dh', source=self.map_data, level='image',
                    color_mapper=LinearColorMapper(palette=PALETTE, low=-0.5, high=conv.UNKNOWN + 0.5))
         plot.scatter('x', 'y', source=self.scan_data, size=3, color='#e02020')
@@ -59,8 +93,10 @@ class MapWidget:
 
         self.fit_button = pn.widgets.Button(name='Show everything', width=150)
         self.fit_button.on_click(lambda event: self.fit())
-        self.text = pn.pane.Str('', styles={'font-family': 'monospace', 'white-space': 'pre-wrap'}, width=width)
-        self.col = pn.Column(pn.pane.Bokeh(plot), *([] if preview else [self.fit_button, self.text]))
+        self.text = pn.pane.Str('', styles={'font-family': 'monospace', 'white-space': 'pre-wrap'},
+                                **(dict(sizing_mode='stretch_width') if fill else dict(width=width)))
+        self.col = pn.Column(pn.pane.Bokeh(plot, **size), *([] if preview else [self.fit_button, self.text]),
+                             **(dict(sizing_mode='stretch_width') if fill else {}))
         self.update()
 
     def panel(self):

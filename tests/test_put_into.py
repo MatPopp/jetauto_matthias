@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 
-from helpers import FakeArm, FakeDriveNode, FakeDriveWidget, FakeJoints, IMAGING, K, grip_at, render_solids
+from helpers import FakeArm, FakeDriveNode, FakeDriveWidget, FakeJoints, IMAGING, K, grip_at, render_solids, fast_clock
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import Refused
 from jetauto_panel.grip.container import NoRim, Rim
@@ -25,6 +25,9 @@ except ImportError:
     gw = None
 
 RAISED = (500, 620, 250, 200, 515)
+
+
+setUpModule, tearDownModule = fast_clock(2.0)     # tight checks of the motion
 
 
 def container(distance, height, opening=None, width=None, inside=0.0, turned=0.0):

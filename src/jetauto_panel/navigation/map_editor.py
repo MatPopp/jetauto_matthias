@@ -13,6 +13,7 @@ from bokeh.models import ColumnDataSource, CustomJS, Menu, MenuItem, PanTool
 
 from jetauto_panel.navigation.annotations import CONTAINER, MANUAL, OBJECT
 from jetauto_panel.navigation.map_files import Refused
+from jetauto_panel.navigation.map_source import MAP
 
 SELECT, ADD_POSE, RECTANGLE, FREE_HAND = 'Select', 'Add pose', 'Rectangle', 'Free-hand'
 MODES = {SELECT: 'select', ADD_POSE: 'pose', RECTANGLE: 'rect', FREE_HAND: 'free'}      # as the browser knows them
@@ -181,40 +182,101 @@ request.data = {action: [action], id: [near.data[key][0]], x: [near.data.x[0]], 
 """
 
 
+class MapDrawings:
+    """What is in the store, drawn into the plot of a map. Alone it only shows, as on the small preview."""
+    PERIOD_MS = 1000
+
+    def __init__(self, plot, store, small=False):
+        """small: for the preview, without names and with small markers."""
+        self.store, self.shown_revision = store, None
+        self.marker_scale = 0.5 if small else 1.0
+        self.areas = ColumnDataSource(dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[]))
+        self.markers = ColumnDataSource(dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[]))
+        self.poses = ColumnDataSource(dict(id=[], x=[], y=[], yaw=[], xs=[], ys=[], color=[], label=[]))
+        # underlay: above the map, below the lidar points, the robot, the markers and the arrows
+        plot.patches('xs', 'ys', source=self.areas, fill_color=AREA, fill_alpha=0.15, line_color='color',
+                     line_width='width', level='underlay')
+        plot.scatter('x', 'y', source=self.markers, marker='shape', size='size', fill_color='color', line_color='line',
+                     line_width='width')
+        plot.patches('xs', 'ys', source=self.poses, fill_color='color', fill_alpha=0.85, line_color='#104020')
+        if not small:
+            plot.text('x', 'y', text='name', source=self.areas, x_offset=3, y_offset=-2, text_font_size='11px',
+                      text_color=AREA)
+            plot.text('x', 'y', text='label', source=self.markers, x_offset=9, y_offset=6, text_font_size='11px',
+                      text_color='#333333')
+            plot.text('x', 'y', text='label', source=self.poses, x_offset=4, y_offset=-4, text_font_size='11px',
+                      text_color='#104020')
+
+    def start(self):
+        pn.state.add_periodic_callback(self.update, self.PERIOD_MS)
+        self.update()
+        return self
+
+    def update(self):
+        with self.store.lock:
+            if self.store.revision == self.shown_revision:
+                return
+            self.shown_revision = self.store.revision
+            items = dict(self.store.poses), list(self.store.pose_list), dict(self.store.areas), dict(self.store.markers)
+            if self.store.hidden:
+                items = {}, [], {}, {}
+        self.draw(*items)
+
+    def draw(self, poses, order, areas, markers, selected=None):
+        data = dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[])
+        for area in areas.values():
+            xs, ys = [p[0] for p in area.points], [p[1] for p in area.points]
+            chosen = area.id == selected
+            for key, value in (('id', area.id), ('name', area.name), ('size', area.size()), ('xs', xs), ('ys', ys),
+                               ('x', min(xs)), ('y', max(ys)), ('color', AREA_CHOSEN if chosen else AREA),
+                               ('width', 3 if chosen else 1)):
+                data[key].append(value)
+        self.areas.data = data
+
+        data = dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[])
+        for marker in markers.values():
+            shape, size, color = MARKERS[marker.kind]
+            chosen = marker.id == selected
+            for key, value in (('id', marker.id), ('x', marker.x), ('y', marker.y), ('label', marker.label),
+                               ('shape', shape), ('size', size * self.marker_scale), ('color', color),
+                               ('line', AREA_CHOSEN if chosen else '#222222'), ('width', 3 if chosen else 1)):
+                data[key].append(value)
+        self.markers.data = data
+
+        data = dict(id=[], x=[], y=[], yaw=[], xs=[], ys=[], color=[], label=[])
+        for pose in poses.values():
+            c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+            outline = ARROW @ np.array([[c, s], [-s, c]]) + (pose.x, pose.y)
+            places = ','.join(str(n + 1) for n, i in enumerate(order) if i == pose.id)
+            for key, value in (('id', pose.id), ('x', pose.x), ('y', pose.y), ('yaw', pose.yaw),
+                               ('xs', outline[:, 0].tolist()), ('ys', outline[:, 1].tolist()),
+                               ('color', CHOSEN if pose.id == selected else COLOR), ('label', places)):
+                data[key].append(value)
+        self.poses.data = data
+
+
 class MapEditor:
     PERIOD_MS = 300
 
-    def __init__(self, map_widget, store, move=None, stop=None):
-        """move(pose): drives there, raises Refused if not. None: "Move to pose" is shown but cannot be used."""
+    def __init__(self, map_widget, store, move=None, stop=None, files=True):
+        """move(pose): drives there, raises Refused if not. None: "Move to pose" is shown but cannot be used.
+        files: with "Save as" and "Open". Not in the panel, there the drawings are saved with the map."""
         self.map, self.store, self.move, self.stop = map_widget, store, move, stop
         self.selected = None               # id of a pose, an area or a marker
         self.shown = None                  # (revision, selected) on the screen
         self.filling = False               # the pose list is being filled: what it selects then is not a choice
         plot = map_widget.plot
 
-        self.poses = ColumnDataSource(dict(id=[], x=[], y=[], yaw=[], xs=[], ys=[], color=[], label=[]))
+        self.drawings = MapDrawings(plot, store)
+        self.poses, self.areas, self.markers = self.drawings.poses, self.drawings.areas, self.drawings.markers
         preview = ColumnDataSource(dict(xs=[], ys=[]))
-        self.areas = ColumnDataSource(dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[]))
-        # underlay: above the map, below the lidar points, the robot and the arrows
-        plot.patches('xs', 'ys', source=self.areas, fill_color=AREA, fill_alpha=0.15, line_color='color',
-                     line_width='width', level='underlay')
-        plot.text('x', 'y', text='name', source=self.areas, x_offset=3, y_offset=-2, text_font_size='11px',
-                  text_color=AREA)
         area_preview = ColumnDataSource(dict(xs=[], ys=[]))
         plot.patches('xs', 'ys', source=area_preview, fill_color=AREA, fill_alpha=0.2, line_color=AREA, line_dash='dashed')
-        self.markers = ColumnDataSource(dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[]))
-        plot.scatter('x', 'y', source=self.markers, marker='shape', size='size', fill_color='color', line_color='line',
-                     line_width='width')
-        plot.text('x', 'y', text='label', source=self.markers, x_offset=9, y_offset=6, text_font_size='11px',
-                  text_color='#333333')
         self.drawn = ColumnDataSource(dict(kind=[], points=[], n=[]))
         self.drawn.on_change('data', self.on_drawn)
         self.renamed = ColumnDataSource(dict(id=[], name=[], n=[]))
         self.renamed.on_change('data', self.on_renamed)
-        plot.patches('xs', 'ys', source=self.poses, fill_color='color', fill_alpha=0.85, line_color='#104020')
         plot.patches('xs', 'ys', source=preview, fill_color=CHOSEN, fill_alpha=0.5, line_color='#104020')
-        plot.text('x', 'y', text='label', source=self.poses, x_offset=4, y_offset=-4, text_font_size='11px',
-                  text_color='#104020')
 
         self.request = ColumnDataSource(dict(action=[], id=[], x=[], y=[], yaw=[], n=[]))
         self.request.on_change('data', self.on_request)
@@ -304,11 +366,15 @@ class MapEditor:
         self.side = pn.Column(*stop_row, self.title,
                               pn.Row(self.move_button, self.list_button, self.delete_button),
                               self.rename_row, self.entries, pn.Row(up, down, remove),
-                              pn.Row(self.name_input, save, load), self.message, width=380)
+                              *([pn.Row(self.name_input, save, load)] if files else []), self.message, width=380)
         self.update()
 
+    def view(self):
+        """The map with the choice of what dragging does. What belongs beside it is `side`."""
+        return pn.Column(self.mode_buttons, self.map.panel(), sizing_mode='stretch_width')
+
     def panel(self):
-        return pn.Row(pn.Column(self.mode_buttons, self.map.panel()), self.side)
+        return pn.Row(self.view(), self.side)
 
     def start(self):
         pn.state.add_periodic_callback(self.update, self.PERIOD_MS)
@@ -367,7 +433,7 @@ class MapEditor:
             if x is None or y is None:
                 return
             if action == 'here':                # no drag: look away from the robot
-                robot = self.map.source.robot(self.map.source.frame())
+                robot = None if self.ended() else self.map.source.robot(self.map.source.frame())
                 yaw = 0.0 if robot is None else math.atan2(y - robot[1, 3], x - robot[0, 3])
             self.note_map()
             self.selected = pose_id = self.store.add_pose(x, y, yaw).id
@@ -397,13 +463,16 @@ class MapEditor:
                 self.store.delete_marker(marker.id)
         self.update()
 
+    def ended(self):
+        """True if the map of an ended mapping is shown: the robot's place in it is not known."""
+        return self.map.source.frame() != MAP and self.map.source.map_image()[1] is not None
+
     def note_map(self):
         _, image = self.map.source.map_image()
-        frame = self.map.source.frame()
         if image is None:
-            self.store.note_map(frame)
-        else:
-            self.store.note_map(frame, image.width / image.cells.shape[1], [float(image.x), float(image.y)])
+            self.store.note_map(self.map.source.frame())
+        else:           # drawn on a map, also after its mapping has ended
+            self.store.note_map(MAP, image.width / image.cells.shape[1], [float(image.x), float(image.y)])
 
     def tap(self, x, y):
         """A click selects the arrow under it, else the marker, else the smallest area around it, else nothing."""
@@ -471,9 +540,9 @@ class MapEditor:
         self.shown = (revision, self.selected)
         if warning:
             self.message.object = warning
-        self.draw(poses, order)
-        self.draw_areas(areas)
-        self.draw_markers(markers)
+        if self.store.hidden:
+            poses, order, areas, markers = {}, [], {}, {}
+        self.drawings.draw(poses, order, areas, markers, self.selected)
         pose, area, marker = (d.get(self.selected) for d in (poses, areas, markers))
         if pose is not None:
             self.title.object = f'{pose.name}: x {pose.x:.2f} m, y {pose.y:.2f} m, {math.degrees(pose.yaw):.0f}°'
@@ -499,37 +568,3 @@ class MapEditor:
             self.entries.param.update(options=options, value=value)
         finally:
             self.filling = False
-
-    def draw_markers(self, markers):
-        data = dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[])
-        for marker in markers.values():
-            shape, size, color = MARKERS[marker.kind]
-            chosen = marker.id == self.selected
-            for key, value in (('id', marker.id), ('x', marker.x), ('y', marker.y), ('label', marker.label),
-                               ('shape', shape), ('size', size), ('color', color),
-                               ('line', AREA_CHOSEN if chosen else '#222222'), ('width', 3 if chosen else 1)):
-                data[key].append(value)
-        self.markers.data = data
-
-    def draw_areas(self, areas):
-        data = dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[])
-        for area in areas.values():
-            xs, ys = [p[0] for p in area.points], [p[1] for p in area.points]
-            chosen = area.id == self.selected
-            for key, value in (('id', area.id), ('name', area.name), ('size', area.size()), ('xs', xs), ('ys', ys),
-                               ('x', min(xs)), ('y', max(ys)), ('color', AREA_CHOSEN if chosen else AREA),
-                               ('width', 3 if chosen else 1)):
-                data[key].append(value)
-        self.areas.data = data
-
-    def draw(self, poses, order):
-        data = dict(id=[], x=[], y=[], yaw=[], xs=[], ys=[], color=[], label=[])
-        for pose in poses.values():
-            c, s = math.cos(pose.yaw), math.sin(pose.yaw)
-            outline = ARROW @ np.array([[c, s], [-s, c]]) + (pose.x, pose.y)
-            places = ','.join(str(n + 1) for n, i in enumerate(order) if i == pose.id)
-            for key, value in (('id', pose.id), ('x', pose.x), ('y', pose.y), ('yaw', pose.yaw),
-                               ('xs', outline[:, 0].tolist()), ('ys', outline[:, 1].tolist()),
-                               ('color', CHOSEN if pose.id == self.selected else COLOR), ('label', places)):
-                data[key].append(value)
-        self.poses.data = data

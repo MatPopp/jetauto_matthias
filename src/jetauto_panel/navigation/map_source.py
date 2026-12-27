@@ -5,6 +5,7 @@ transform map -> odom is missing or old, then the frame is `odom`: where the rob
 """
 import threading
 import time
+from collections import deque
 
 from nav_msgs.msg import OccupancyGrid
 from rclpy.duration import Duration
@@ -13,35 +14,59 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy, qos
 from rclpy.serialization import deserialize_message
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan, PointCloud2
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from jetauto_panel.navigation import conversions as conv
+from jetauto_panel.navigation.map_files import Refused
 
 MAP, ODOM, BASE = 'map', 'odom', 'base_footprint'
+OBJECTS_TOPIC = '/jetauto_panel/map_objects'       # containers and floor objects of a detector, see annotations.py
 
 
 class MapSource(Node):
     MAX_AGE = 2.0              # s, an older transform or scan does not count: its sender has ended
+    SCANS = 15                 # kept, 1.5 s: the pose for the newest ones may not be here yet
 
     def __init__(self):
         super().__init__('map_source')
         self.lock = threading.Lock()
         self.map_msg, self.map_number = None, 0
+        self.cleaned_at = 0.0
+        self.hold_map = False          # no map is taken: a stored one is being loaded
+        self.maps_received = 0         # also those not taken
         self._image, self._image_number = None, 0
         self.raw_cloud, self.cloud_number = None, 0
         self._cloud, self._cloud_number = None, 0
         self.scan, self.scan_time = None, 0.0
+        self.scans = deque(maxlen=self.SCANS)
+        self.detections = None             # takes (text, frame) of a detector's message, see OBJECTS_TOPIC
+        self.refused = None                # the last message of that kind that was logged
         self.tf = Buffer(cache_time=Duration(seconds=10.0))
         self.listener = TransformListener(self.tf, self, spin_thread=False)
         # transient local: also get a map that was sent before this node started
         kept = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                           durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, kept)
+        # The same without what the lidar looks through (map_cleaner.py, runs with a mapping): shown and saved instead
+        self.create_subscription(OccupancyGrid, '/map_nav', self.on_cleaned_map, kept)
         # Only RTAB-Map sends it. raw: some MB each time, decoded only if a page shows it
         self.create_subscription(PointCloud2, '/cloud_map', self.on_cloud, kept, raw=True)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(String, OBJECTS_TOPIC, self.on_objects, 10)
 
     def on_map(self, msg):
+        if time.monotonic() - self.cleaned_at > self.MAX_AGE:
+            self.take_map(msg)
+
+    def on_cleaned_map(self, msg):
+        self.cleaned_at = time.monotonic()
+        self.take_map(msg)
+
+    def take_map(self, msg):
+        self.maps_received += 1
+        if self.hold_map:
+            return
         with self.lock:
             self.map_msg, self.map_number = msg, self.map_number + 1
 
@@ -53,9 +78,25 @@ class MapSource(Node):
 
     def on_scan(self, msg):
         self.scan, self.scan_time = msg, time.monotonic()
+        self.scans.append(msg)
+
+    def on_objects(self, msg):
+        if self.detections is None:
+            return
+        frame = self.frame()
+        if frame != MAP and self.map_msg is not None:
+            frame = None                       # the map of an ended mapping is shown
+        try:
+            self.detections(msg.data, frame)
+            self.refused = None
+        except Refused as e:
+            if str(e) != self.refused:         # a detector sends often
+                self.refused = str(e)
+                self.get_logger().warning(self.refused)
 
     def forget_map(self):
         """A new mapping starts: the old map is not shown any more."""
+        self.cleaned_at = 0.0
         with self.lock:
             self.map_msg, self.map_number = None, self.map_number + 1
             self.raw_cloud, self.cloud_number = None, self.cloud_number + 1
@@ -98,16 +139,23 @@ class MapSource(Node):
     def robot(self, frame):
         return self.lookup(frame, BASE)
 
+    def correction(self):
+        """map -> odom (4 x 4) as the mapping program sends it, None without one."""
+        return self.lookup(MAP, ODOM)
+
     def scan_in(self, frame, flat=True):
         """Lidar points in the frame, None if there is no current scan. n x 2 seen from above, or n x 3 if not flat."""
-        scan = self.scan
         if not self.has_scan():
             return None
-        lidar = scan.header.frame_id
-        # where the lidar was at the time of the scan; if that is not known yet, where it is now
-        pose = self.lookup(frame, lidar, Time.from_msg(scan.header.stamp))
-        if pose is None:
-            pose = self.lookup(frame, lidar)
+        # The newest scan for whose time the pose is known. A newer one with an older pose would be turned against the
+        # map while the robot turns: by the angle it has turned in between
+        for scan in reversed(list(self.scans)):
+            pose = self.lookup(frame, scan.header.frame_id, Time.from_msg(scan.header.stamp))
+            if pose is not None:
+                break
+        else:        # none, e.g. right after the start: where the lidar is now
+            scan = self.scan
+            pose = self.lookup(frame, scan.header.frame_id)
         if pose is None:
             return None
         return conv.place(conv.scan_points(scan), pose) if flat else conv.scan_points_3d(scan, pose)

@@ -11,7 +11,7 @@ import unittest
 
 import numpy as np
 
-from helpers import FakeArm, FakeJoints, IMAGING, grip_at
+from helpers import FakeArm, FakeJoints, IMAGING, grip_at, fast_clock
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.grip.plan import plan_grip, safe_way
 from jetauto_panel.grip.suggestion import load_scene
@@ -22,6 +22,9 @@ except ImportError:
     gw = None
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+
+
+setUpModule, tearDownModule = fast_clock()
 
 
 class Geometry(unittest.TestCase):

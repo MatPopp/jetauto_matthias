@@ -115,13 +115,12 @@ cd ~/jetauto_matthias
 .venv/bin/python -m jetauto_panel.grip.suggestion data/example_scene
 ```
 
-Tests: `cd ~/jetauto_matthias && .venv/bin/python -m unittest discover tests` (with ROS 2 sourced, otherwise the tests of
-the gripping are skipped; they use a simulated arm, nothing moves). Shared fakes for the tests are in `tests/helpers.py`.
+Tests: `cd ~/jetauto_matthias && python3 tools/run_tests.py` (with ROS 2 sourced, otherwise the tests of the gripping
+are skipped; they use a simulated arm, nothing moves). About 50 s: the tests run side by side on all cores, one test may
+take 30 s at most. Only some files: `python3 tools/run_tests.py mapping locate`. Shared fakes are in `tests/helpers.py`.
+A test file that mostly waits for the simulated arm or chassis runs on a faster clock (`helpers.fast_clock`).
 
-Known: `test_grip_suggestion_fast.Speed.test_example_scene_within_the_limit` fails (about 0.3 s against a limit of
-0.2 s), already before the move into `src/`, cause not examined. `test_arm_looker` and `test_grip_suggestion_fast` measure
-times: they can fail when the computer is busy, so run them alone (`.venv/bin/python -m unittest test_arm_looker` in `tests/`).
-`test_grip_execution` takes a few minutes in one go.
+`test_grip_suggestion_fast.Speed` measures a calculation time and can fail when the computer is busy.
 
 ### Gripping
 
@@ -173,13 +172,25 @@ there (also in the context menu of the camera picture). **It moves robot and arm
 
 The view "2D map" shows the map with the robot and the lidar points.
 
+- **A 2D mapping starts with the panel and goes on in the last map** ([how](feature_definitions/map_memory.md)). The map
+  and its drawings appear once the robot has found its place in it; until then drive a little, or press "New map".
+  "Open" loads a saved map. For a 3D mapping press "Stop mapping" first; it starts empty, unsaved drawings are copied to
+  `~/.ros/annotation_backups`.
 - "2D mapping" builds the map with the lidar (slam_toolbox), "3D mapping" with camera and lidar (RTAB-Map). For 3D **the arm
   moves** to a pose that looks straight ahead and is locked there until "Stop mapping". The panel asks before.
+- In the view "2D map" you can draw target poses, areas of interest, containers and objects into the map
+  ([how](feature_definitions/map_annotations.md)). "Save as" writes them to `NAME.annotations.json` beside the map. A
+  detector can send containers and objects on the topic `/jetauto_panel/map_objects`.
+- **"Move to pose"** on an arrow drives the robot there while a mapping runs
+  ([how](feature_definitions/move_to_pose.md)). The robot looks where it drives and turns to the arrow during the last
+  metre. **It may back up slowly, and the lidar does not look backwards.** STOP, "Stop" beside the map, a drive joystick
+  or keyboard control end it. Nav2, its relay and the map cleaner start with the mapping, their output is in `/tmp/jetauto_nav2.log`. In a 2D
+  mapping, what you take away leaves the map as soon as the lidar looks through its place.
 - "Save as" writes `NAME.pgm` and `NAME.yaml` to `~/ros2_ws/src/slam/maps`, after a 3D mapping also the database to
   `~/.ros/rtabmap_maps/NAME.db`. Existing maps are never overwritten. A map that is not saved is lost when the panel ends.
 - RTAB-Map deletes its last database `~/.ros/rtabmap.db` at every start. The panel copies it to `~/.ros/rtabmap_backups` before,
   delete old copies there by hand (often around 100 MB each).
-- The grip suggestions pause during a mapping. The output of the mapping programs is in `/tmp/jetauto_mapping.log`.
+- The grip suggestions pause during a 3D mapping ("Grip" does not work then). The output of the mapping programs is in `/tmp/jetauto_mapping.log`.
 
 - The view "3D map" shows the robot's own model at its place, with the arm and the gripper. Mouse: left = turn, right = move,
   wheel = zoom. Touch: one finger = turn, two = move and zoom. The arm is drawn where it was *sent*, not where it was

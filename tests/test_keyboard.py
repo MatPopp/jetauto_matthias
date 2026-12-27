@@ -13,9 +13,12 @@ from jetauto_panel.drive.keyboard_mode import SPEED, KeyboardMode
 from jetauto_panel.drive.keyboard_motion import Follow, ramp
 from jetauto_panel.panels.keyboard_control.keyboard_control import KeyboardControl
 
-from helpers import IMAGING
+from helpers import IMAGING, fast_clock
 
 FLOOR = geo.FLOOR_Z + 6
+
+
+setUpModule, tearDownModule = fast_clock(2.0)     # tight checks of the motion
 
 
 class Drive:

@@ -1,6 +1,6 @@
 # Map annotations
 
-State: in progress. Steps 0 to 3 are built, 0 to 2 accepted. Step 3 waits for your acceptance.
+State: in progress. All steps are built, 0 to 3 accepted. Step 4 waits for your acceptance.
 
 ## Goal and use case
 
@@ -52,7 +52,7 @@ You check:
 
 ### Step 3: Containers and floor objects
 
-- [ ] accepted
+- [x] accepted
 
 Placed and deleted by hand, or sent by a detector: `store.set_detections(source, items)`, in the app the topic
 `/jetauto_panel/map_objects` (`std_msgs/String`, JSON `{"source", "frame", "objects": [{"id", "kind", "x", "y",
@@ -68,9 +68,19 @@ You check (containers are squares, objects are dots; the demo sends five, again 
 
 - [ ] accepted
 
-After the GUI rework. Files `NAME.annotations.json` beside the maps in `~/ros2_ws/src/slam/maps`, written with
-"Save as"; `current.annotations.json` while unsaved. A new mapping starts empty, after asking and keeping a copy.
-"Move to pose" is disabled.
+In the view "2D map" of the panel, its controls in the side bar below the mapping buttons; the small preview only shows.
+Files `NAME.annotations.json` beside the maps in `~/ros2_ws/src/slam/maps`, written with the map's "Save as";
+`current.annotations.json` while unsaved. A new mapping starts empty, after asking, with a copy in
+`~/.ros/annotation_backups`. "Move to pose" drives the robot there ([move_to_pose.md](move_to_pose.md)).
+
+You check, in the panel:
+- "2D map": the modes, arrows, areas, markers and menus work as in the demo; the preview shows them too.
+- "2D mapping" with something drawn asks first and starts without it.
+- Draw, "Save as": `NAME.annotations.json` is beside the map.
+- `ros2 topic pub --once /jetauto_panel/map_objects std_msgs/msg/String "{data: '{\"source\": \"t\", \"frame\":
+  \"map\", \"objects\": [{\"id\": 1, \"kind\": \"object\", \"x\": 0.5, \"y\": 0.0}]}'}"` while mapping (without:
+  `\"odom\"`): a dot appears.
+- After a restart of the panel the old drawings are there, with a note that they may not fit.
 
 ## Rules for all steps
 

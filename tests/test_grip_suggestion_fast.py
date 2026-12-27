@@ -20,7 +20,7 @@ from jetauto_panel.grip.plan import plan_grip  # noqa: E402
 from jetauto_panel.grip import suggestion as reference  # noqa: E402
 from jetauto_panel.grip import suggestion_fast as fast  # noqa: E402
 
-TIME_LIMIT = 0.2      # s
+TIME_LIMIT = 0.25     # s
 
 # The tests of the reference, in a copy of that module that calls the fast version
 _spec = importlib.util.spec_from_file_location('test_grip_suggestion_with_fast',

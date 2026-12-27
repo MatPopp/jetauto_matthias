@@ -13,7 +13,7 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.tracking import object_tracker as ot
-from helpers import FakeArm, FakeJoints, IMAGING, K, grip_at, pixel_of
+from helpers import FakeArm, FakeJoints, IMAGING, K, grip_at, pixel_of, fast_clock
 
 try:
     from jetauto_panel.grip import grip_widget as gw
@@ -21,6 +21,9 @@ try:
     from jetauto_panel.grip.drive_closer import DriveCloser
 except ImportError:
     gw = go = None
+
+
+setUpModule, tearDownModule = fast_clock()
 
 
 class Nearest(unittest.TestCase):

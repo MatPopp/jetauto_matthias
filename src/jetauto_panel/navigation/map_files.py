@@ -28,12 +28,16 @@ class MapFiles:
         self.database = ros_home / 'rtabmap.db'
         self.databases = ros_home / 'rtabmap_maps'          # saved under a name
         self.backups = ros_home / 'rtabmap_backups'         # saved automatically before a new 3D mapping
+        self.annotation_backups = ros_home / 'annotation_backups'   # drawings in a map, before a new mapping
 
     def check_name(self, name):
         name = name.strip()
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,60}', name):
             raise Refused('Please give a name of letters, digits, "-" and "_"')
-        for path in (self.maps / f'{name}.pgm', self.maps / f'{name}.yaml', self.databases / f'{name}.db'):
+        if name == 'current':                                # current.annotations.json is the unsaved work
+            raise Refused('Please take another name than "current"')
+        for path in (self.maps / f'{name}.pgm', self.maps / f'{name}.yaml', self.databases / f'{name}.db',
+                     self.maps / f'{name}.annotations.json'):
             if path.exists():
                 raise Refused(f'There already is a map "{name}", please take another name')
         return name
