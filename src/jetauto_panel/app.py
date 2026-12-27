@@ -28,7 +28,7 @@ from jetauto_panel.grip.put_into import PutInto
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
 from jetauto_panel.grip.drive_closer import DriveCloser
 from jetauto_panel.grip.grip_object import GripObject
-from jetauto_panel.tracking.click_target_widget import ClickTargetWidget, PICTURE_WIDTH
+from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
 from jetauto_panel.navigation.map_files import MapFiles, Refused
 from jetauto_panel.navigation.map_source import MapSource
@@ -39,7 +39,6 @@ from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
 # from lidar_widget import ScanNode, LidarWidget
-from jetauto_panel.panels.camera_crosshair import CameraCrosshair
 from jetauto_panel.panels.camera_stream import robot_host, stream_url
 from jetauto_panel.panels.slide_view import SlideView
 from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS
@@ -121,11 +120,9 @@ class RobotApp:
         # the RGB pane: a click shows where the spot is (see feature_definitions/click_to_grip.md)
         rgb_url = stream_url(robot_host(), "8080", RGB_TOPIC)
         depth_url = stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)
-        self.click_target_widget = ClickTargetWidget(self.arm_node, rgb_url)
+        self.click_target_widget = ClickTargetWidget(self.arm_node, rgb_url, depth_src=depth_url)
         self.drive_widget = DriveWidget(self.drive_node, joystick_size=200)
 
-        self.depth_view = CameraCrosshair(src=depth_url, pause_hidden=True, sizing_mode='stretch_width',
-                                          styles={'max-width': PICTURE_WIDTH})
         self.joints_widget = JointsWidget(self.arm_node, joystick_size=200)
 
         self.grip_widget = GripWidget(self.arm_node, self.joints_widget)
@@ -195,20 +192,23 @@ class RobotApp:
         stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=300)
         stop_button.on_click(lambda event: (self.grip_widget.stop(), self.click_target_widget.stop_all()))
         keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC))
-        pn.state.on_session_destroyed(lambda context: keyboard.close())
+        depth_keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS))
+        keyboard.sensitivity.link(depth_keyboard.sensitivity, value='value')     # shown once, in the side bar
+        pn.state.on_session_destroyed(lambda context: (keyboard.close(), depth_keyboard.close()))
 
         rgb = pn.Column(keyboard.panel(), self.click_target_widget.panel(), sizing_mode='stretch_width')
         slides = SlideView(titles=['RGB camera', 'Depth camera', '2D map', '3D map'], side_width=SIDE_WIDTH)
         map_2d = MapWidget(self.map_source, width=600, height=600, shown=lambda: slides.selected == 2).start()
         map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
-        slides.views = [rgb, self.depth_view, map_2d.panel(), map_3d.panel()]
+        depth = pn.Column(depth_keyboard.panel(), self.click_target_widget.depth_panel(), sizing_mode='stretch_width')
+        slides.views = [rgb, depth, map_2d.panel(), map_3d.panel()]
         slides.previews = [
             self.preview_image(stream_url(robot_host(), "8080", RGB_TOPIC, '&width=240&height=150&quality=50')),
             self.preview_image(stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)),
             MapWidget(self.map_source, width=230, height=170, preview=True).start().panel(),
             WorldWidget(self.robot_model, width=230, height=170, preview=True).start().panel()]
 
-        cameras = pn.Column(self.joints_widget.panel(), self.grip_widget.panel())
+        cameras = pn.Column(keyboard.sensitivity, self.joints_widget.panel(), self.grip_widget.panel())
         maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), visible=False)
 
         def choose(event):

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # encoding: utf-8
-"""The RGB pane of the panel: a click shows where the clicked spot is, relative to the robot. Nothing moves.
+"""The camera panes of the panel: a click shows where the clicked spot is, relative to the robot. Nothing moves.
+
+The RGB and the colored depth picture are aligned, so a click in either means the same spot, and the marks are drawn into
+both.
 
 At the click it reads the servo positions and takes the newest depth image (tracking/click_target.py does the calculation).
 If a container or an edge is there, its rim is marked and described, too (grip/container.py).
@@ -37,7 +40,8 @@ class ClickTargetWidget:
     MOVING = 3.0              # servo steps the arm may move while the spot is calculated
 
     def __init__(self, arm_node, stream_src, depth_topic='/depth_cam/depth0/image_raw',
-                 info_topic='/depth_cam/rgb0/camera_info'):
+                 info_topic='/depth_cam/rgb0/camera_info', depth_src=None):
+        """depth_src: URL of the colored depth picture, None = only the RGB picture."""
         self.node = arm_node
         self.mover = ArmMover(arm_node)
         self.K = None
@@ -60,19 +64,46 @@ class ClickTargetWidget:
         self.follower.listener = self.on_follow
         self.follower.depth_age = self.depth_age
 
-        self.camera = CameraCrosshair(src=stream_src, actions=list(menu.PICTURE_MENU), pause_hidden=True,
-                                      sizing_mode='stretch_width', styles={'max-width': PICTURE_WIDTH})
+        def picture(src):
+            camera = CameraCrosshair(src=src, actions=list(menu.PICTURE_MENU), pause_hidden=True,
+                                     sizing_mode='stretch_width', styles={'max-width': PICTURE_WIDTH})
+            camera.param.watch(self.on_click, 'clicked')
+            camera.param.watch(self.on_choice, 'chosen')
+            return camera
+        self.camera = picture(stream_src)
+        self.depth_camera = None if depth_src is None else picture(depth_src)
+        self.cameras = [c for c in (self.camera, self.depth_camera) if c is not None]
         self.text = pn.pane.Str('Click on something to see where it is.', sizing_mode='stretch_width',
                                 styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
         self.status = pn.pane.Str('', sizing_mode='stretch_width', styles={'font-family': 'monospace'})
-        self.camera.param.watch(self.on_click, 'clicked')
-        self.camera.param.watch(self.on_choice, 'chosen')
         self.stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)          # not shown: the page has one at the top
         self.stop_button.on_click(lambda event: self.stop_all())
         self.col = pn.Column(self.camera, self.status, self.text, sizing_mode='stretch_width')
+        self.depth_col = None
+        if self.depth_camera is not None:                  # the same texts below the depth picture
+            below = [pn.pane.Str(pane.object, sizing_mode='stretch_width', styles=pane.styles) for pane in (self.status, self.text)]
+            for pane, copy in zip((self.status, self.text), below):
+                pane.link(copy, object='object')
+            self.depth_col = pn.Column(self.depth_camera, *below, sizing_mode='stretch_width')
 
     def panel(self):
         return self.col
+
+    def depth_panel(self):
+        return self.depth_col
+
+    def set_picture_size(self, size):
+        """(w, h) of the picture that pixels are meant in."""
+        for camera in self.cameras:
+            camera.image_width, camera.image_height = size
+
+    def set_crosshair(self, *args, **kwargs):
+        for camera in self.cameras:
+            camera.set_crosshair(*args, **kwargs)
+
+    def clear_crosshair(self):
+        for camera in self.cameras:
+            camera.clear_crosshair()
 
     def on_info(self, msg):
         self.K = np.array(msg.k).reshape(3, 3)
@@ -83,12 +114,12 @@ class ClickTargetWidget:
     # ------------------------------------------------------------------ events
 
     def on_click(self, event):
-        x, y = self.camera.clicked_position
+        x, y = event.obj.clicked_position
         self.clicks += 1
         threading.Thread(target=self.show, args=(self.clicks, x, y, True), daemon=True).start()
 
     def on_choice(self, event):
-        action, (x, y) = self.camera.chosen_action
+        action, (x, y) = event.obj.chosen_action
         self.clicks += 1
         if self.runner(action) is not None:
             threading.Thread(target=self.start_action, args=(self.clicks, x, y, action), daemon=True).start()
@@ -117,7 +148,7 @@ class ClickTargetWidget:
         self.node.get_logger().info('Click: ' + text.replace('\n', ' | '))
         self.mark_rim(None)
         if mark and spot is not None:
-            self.camera.set_crosshair(x, y, COLORS[spot.source], click_target.label(spot))
+            self.set_crosshair(x, y, COLORS[spot.source], click_target.label(spot))
             self.mark_rim(rim, x, y)
             if self.rim_for and self.put_into is not None:          # takes a second or two
                 reach = self.put_into.reach(rim)
@@ -128,9 +159,11 @@ class ClickTargetWidget:
     def mark_rim(self, rim, x=None, y=None):
         if rim is None or isinstance(rim, NoRim):
             self.rim_for = None
-            self.camera.clear_line()
+            for camera in self.cameras:
+                camera.clear_line()
         else:
-            self.camera.set_line(rim.pixels, RIM_COLOR)
+            for camera in self.cameras:
+                camera.set_line(rim.pixels, RIM_COLOR)
             self.rim_for = x, y
 
     def start_action(self, number, x, y, action):
@@ -169,7 +202,7 @@ class ClickTargetWidget:
             self.mark_rim(spot.rim if action == menu.PUT_INTO else None, x, y)
             self.text.object = click_target.describe(spot)
             if spot.source != click_target.NONE:
-                self.camera.set_crosshair(x, y, COLORS[spot.source], 'put here')
+                self.set_crosshair(x, y, COLORS[spot.source], 'put here')
             self.putting = action, self.runner(action)
             self.putting[1].start(spot)
         return start
@@ -205,16 +238,16 @@ class ClickTargetWidget:
             name, action = self.putting
             self.status.object = f'{name}: {action.last_text}'
             if update.pixel is None:
-                self.camera.clear_crosshair()
+                self.clear_crosshair()
             else:
-                self.camera.set_crosshair(update.pixel[0], update.pixel[1], COLORS[click_target.FLOOR], 'put here')
+                self.set_crosshair(update.pixel[0], update.pixel[1], COLORS[click_target.FLOOR], 'put here')
             return
         self.status.object = 'following: ' + update.text + (f' | arm {self.looker.text}' if self.looking() and self.looker.text else '') + (f' | {self.driver.text}' if self.driver is not None and self.driver.running and self.driver.text else '')
         if update.pixel is None:
-            self.camera.clear_crosshair()
+            self.clear_crosshair()
             return
         color = COLORS.get(update.source, COLORS[click_target.FLOOR]) if update.state == SEEN else LOST_COLOR
-        self.camera.set_crosshair(update.pixel[0], update.pixel[1], color, '' if update.state == SEEN else 'lost')
+        self.set_crosshair(update.pixel[0], update.pixel[1], color, '' if update.state == SEEN else 'lost')
 
     def depth_or_none(self):
         try:

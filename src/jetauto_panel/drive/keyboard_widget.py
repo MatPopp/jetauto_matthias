@@ -15,7 +15,7 @@ class KeyboardWidget:
         self.sensitivity = pn.widgets.FloatSlider(name='Mouse sensitivity', start=0.2, end=3.0, step=0.1,
                                                   value=mode.sensitivity, width=250)
         self.sensitivity.param.watch(lambda event: setattr(self.mode, 'sensitivity', event.new), 'value')
-        self.col = pn.Row(self.view, self.sensitivity)
+        self.col = pn.Row(self.view)        # the slider goes wherever the page wants it
         self.view.holding = bool(mode.holding())
         mode.listeners.append(self.show)
 

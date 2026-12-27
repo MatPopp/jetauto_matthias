@@ -16,6 +16,9 @@ class Click:
         self.clicks, self.calls, self.problem = 0, [], ''
         self.go = threading.Event()
 
+    def set_picture_size(self, size):
+        self.camera.image_width, self.camera.image_height = size
+
     def start_action(self, number, x, y, action):
         self.go.wait(2)
         if number != self.clicks:

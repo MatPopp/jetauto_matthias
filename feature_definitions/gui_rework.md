@@ -1,6 +1,6 @@
 # GUI rework: preview strip and one large view
 
-State: steps 1 and 2 are accepted. Steps 3 and 4 are open.
+State: steps 1 to 3 are accepted, step 4 is open.
 
 ## Goal and use case
 
@@ -60,10 +60,10 @@ What: the controls of both old pages, shown by view.
 
 ### Step 3: Depth view like the RGB view
 
-- [ ] accepted
+- [x] accepted
 
 What: click, right-click menu and full-screen keyboard control on the depth picture. Crosshair and rim line are shown in
-both pictures. Until then the depth view only shows the picture.
+both pictures, and the texts of a click are below both.
 
 | Action | Expected result |
 |---|---|

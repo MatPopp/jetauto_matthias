@@ -62,7 +62,7 @@ class Clicked:
         self.aborted = False
         self.forget()
         click = parts.click
-        click.camera.image_width, click.camera.image_height = size
+        click.set_picture_size(size)
         click.clicks += 1
         self.thread = threading.Thread(target=self.start, args=(click.clicks, *spot, name), daemon=True)
         self.thread.start()

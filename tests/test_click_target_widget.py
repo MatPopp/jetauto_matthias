@@ -270,5 +270,39 @@ class FollowDisplay(unittest.TestCase):
         self.assertIn('not following', self.w.status.object)
 
 
+@unittest.skipIf(ctw is None, 'ROS 2 is not sourced')
+class DepthPicture(unittest.TestCase):
+    def setUp(self):
+        self.node = FakeNode()
+        self.w = ctw.ClickTargetWidget(self.node, 'http://localhost/rgb', depth_src='http://localhost/depth')
+        self.w.on_info(types.SimpleNamespace(k=K.flatten()))
+        self.w.on_depth(depth_message(render_depth(IMAGING, [(210, 250, 20, 60, 30)])))
+
+    def wait(self, ready):
+        for _ in range(100):
+            if ready():
+                return
+            time.sleep(0.05)
+        self.fail('nothing happened')
+
+    def test_click_marks_both_pictures(self):
+        u, v = pixel_of((230, 40, geo.FLOOR_Z + 30), IMAGING)
+        self.w.depth_camera.clicked = json.dumps({'x': u, 'y': v, 'n': 1})
+        self.wait(lambda: self.w.camera.crosshair and 'cm' in self.w.camera.crosshair)
+        self.assertEqual(self.w.camera.crosshair, self.w.depth_camera.crosshair)
+        below = self.w.depth_panel()[2]
+        self.wait(lambda: below.object == self.w.text.object and 'cm' in below.object)
+
+    def test_menu_of_the_depth_picture(self):
+        self.assertEqual(self.w.depth_camera.actions, self.w.camera.actions)
+        u, v = pixel_of((230, 40, geo.FLOOR_Z + 30), IMAGING)
+        self.w.depth_camera.chosen = json.dumps({'action': 'Look Here', 'x': u, 'y': v, 'n': 1})
+        self.wait(lambda: 'not available' in self.w.text.object or self.w.status.object)
+
+    def test_picture_size_is_for_both(self):
+        self.w.set_picture_size((320, 200))
+        self.assertEqual([(c.image_width, c.image_height) for c in self.w.cameras], [(320, 200)] * 2)
+
+
 if __name__ == '__main__':
     unittest.main()
