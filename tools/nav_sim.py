@@ -37,21 +37,26 @@ from jetauto_panel.navigation.nav_relay import HEARTBEAT                      # 
 RES, LOW, SIZE = 0.05, (-1.0, -2.5), (120, 100)              # map: cells of 5 cm, lower left corner, 6 x 5 m
 BOX = (1.6, 2.0, -0.4, 0.4)                                   # x0, x1, y0, y1
 BODY = (0.16, 0.14)                                           # half length, half width
+NEW_BOX = (1.9, 2.1, 1.2, 1.6)                                # a box that is not in the map, only the lidar sees it
 # name, start (x, y, yaw), goal (x, y, yaw)
 GOALS = [('0.5 m ahead', (0, 0, 0), (0.5, 0.0, 0.0)),
          ('2 m, to the side', (0, 0, 0), (1.0, 1.7, math.pi / 2)),
          ('4 m, around the box', (0, 0, 0), (4.0, 0.0, 0.0)),
          ('behind the robot', (2.5, 1.2, 0), (0.0, 1.2, 0.0)),
-         ('around the box, turned back', (0, -0.2, 0), (3.2, 0.3, math.pi))]
+         ('around the box, turned back', (0, -0.2, 0), (3.2, 0.3, math.pi)),
+         ('past a box that is not in the map', (0.5, 1.4, 0), (3.5, 1.4, 0.0))]
+NEW_BOX_GOAL = len(GOALS) - 1
+GOALS.append(('a leftover in the map, the robot stands on it', (0.0, 1.4, 0), (3.5, 1.4, 0.0)))
+LEFTOVERS = [(0.0, 0.15, 1.35, 1.45), (1.9, 2.0, 1.1, 1.7)]   # under the robot, and across its way
 
 
-def room():
+def room(boxes=(BOX,)):
     grid = np.zeros((SIZE[1], SIZE[0]), np.int8)
     grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 100
-    x0, x1, y0, y1 = BOX
-    i0, i1 = (int(round((v - LOW[0]) / RES)) for v in (x0, x1))
-    j0, j1 = (int(round((v - LOW[1]) / RES)) for v in (y0, y1))
-    grid[j0:j1, i0:i1] = 100
+    for x0, x1, y0, y1 in boxes:
+        i0, i1 = (int(round((v - LOW[0]) / RES)) for v in (x0, x1))
+        j0, j1 = (int(round((v - LOW[1]) / RES)) for v in (y0, y1))
+        grid[j0:j1, i0:i1] = 100
     return grid
 
 
@@ -64,9 +69,8 @@ class Robot(Node):
 
     def __init__(self, nav_topic):
         super().__init__('nav_sim')
-        self.grid = room()
-        cells = np.argwhere(self.grid == 100)
-        self.walls = np.column_stack([cells[:, 1], cells[:, 0]]) * RES + LOW + RES / 2
+        self.grid = room()                    # what the map knows
+        self.stand()
         self.pose = np.zeros(3)
         self.velocity = np.zeros(3)
         self.commands = deque()
@@ -82,6 +86,7 @@ class Robot(Node):
         lidar = TransformStamped()                                    # mounted backwards, as on the robot
         lidar.header.frame_id, lidar.child_frame_id = 'base_footprint', 'lidar_frame'
         lidar.transform.translation.x = LIDAR_POSITION
+        lidar.transform.translation.z = 0.132                         # its height matters to Nav2's obstacle layers
         lidar.transform.rotation.z, lidar.transform.rotation.w = 1.0, 0.0
         self.static.sendTransform(lidar)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -90,6 +95,12 @@ class Robot(Node):
         self.create_timer(self.DT, self.step)
         self.create_timer(0.1, self.publish_scan)
         self.create_timer(0.1, self.beat)
+
+    def stand(self, *more):
+        """What really stands there: the room and `more` boxes that the map does not have."""
+        self.real = room((BOX, *more))
+        cells = np.argwhere(self.real == 100)
+        self.walls = np.column_stack([cells[:, 1], cells[:, 0]]) * RES + LOW + RES / 2
 
     def beat(self):
         if self.alive:
@@ -152,7 +163,7 @@ class Robot(Node):
         y = self.pose[1] + LIDAR_POSITION * math.sin(self.pose[2]) + np.outer(np.sin(world), steps)
         i = np.clip(((x - LOW[0]) / RES).astype(int), 0, SIZE[0] - 1)
         j = np.clip(((y - LOW[1]) / RES).astype(int), 0, SIZE[1] - 1)
-        hit = self.grid[j, i] == 100
+        hit = self.real[j, i] == 100
         ranges = np.where(hit.any(1), steps[np.argmax(hit, 1)], np.inf)
         m = LaserScan()
         m.header.frame_id, m.header.stamp = 'lidar_frame', self.get_clock().now().to_msg()
@@ -218,13 +229,15 @@ def main():
     rclpy.init()
     robot = Robot(args.nav_topic)
     if args.no_nav2:
+        robot.alive = False                       # whoever drives it sends the heartbeat
         rclpy.spin(robot)
         return
     log = open('/tmp/nav_sim_nav2.log', 'w')
     nav2 = subprocess.Popen(['ros2', 'launch', str(ROOT / 'launch' / 'nav2.launch.py')], stdout=log,
                             stderr=subprocess.STDOUT, start_new_session=True)
-    relay = subprocess.Popen([sys.executable, '-m', 'jetauto_panel.navigation.nav_relay'],
-                             env={**os.environ, 'PYTHONPATH': f"{ROOT / 'src'}:{os.environ.get('PYTHONPATH', '')}"})
+    env = {**os.environ, 'PYTHONPATH': f"{ROOT / 'src'}:{os.environ.get('PYTHONPATH', '')}"}
+    helpers = [subprocess.Popen([sys.executable, '-m', f'jetauto_panel.navigation.{name}'], env=env)
+               for name in ('nav_relay', 'map_cleaner')]
     try:
         client = ActionClient(robot, NavigateToPose, 'navigate_to_pose')
         if not spin_until(robot, client.server_is_ready, 40.0):
@@ -233,7 +246,11 @@ def main():
         for number, (name, start, goal) in enumerate(GOALS):
             if args.only is not None and number != args.only:
                 continue
+            robot.stand(*([NEW_BOX] if number == NEW_BOX_GOAL else []))
             robot.pose = np.array(start, float)
+            if number == len(GOALS) - 1:
+                robot.grid = room((BOX, *LEFTOVERS))
+                robot.publish_map()
             robot.wanted = np.zeros(3)
             spin_until(robot, lambda: False, 2.0)
             message = NavigateToPose.Goal()
@@ -255,10 +272,14 @@ def main():
             report(name, goal, robot.trace or [(0, *robot.pose, 0, 0, 0, 0)], ok, time.monotonic() - begin)
             robot.trace = None
         if args.only is None or args.only == len(GOALS):
+            robot.stand()
+            robot.grid = room()
+            robot.publish_map()
             silence(robot, client)
     finally:
-        relay.send_signal(2)
-        relay.wait(5)
+        for helper in helpers:
+            helper.send_signal(2)
+            helper.wait(5)
         os.killpg(nav2.pid, 2)
         nav2.wait(20)
         rclpy.try_shutdown()

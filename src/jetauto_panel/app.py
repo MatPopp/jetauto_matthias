@@ -32,6 +32,10 @@ from jetauto_panel.navigation.map_files import MapFiles, Refused
 from jetauto_panel.navigation.map_source import MapSource
 from jetauto_panel.navigation.mapping_services import IDLE, Mapping
 from jetauto_panel.navigation.mapping_widget import MappingWidget
+from jetauto_panel.navigation.nav_client import NavClient
+from jetauto_panel.navigation.nav_driver import NavDriver
+from jetauto_panel.navigation.nav_services import NavServices
+from jetauto_panel.navigation.route_drawing import RouteDrawing
 from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
@@ -66,6 +70,8 @@ class RobotApp:
         self.executor.add_node(self.depth_node)
         self.map_source = MapSource()  # map, lidar and robot position for the maps
         self.executor.add_node(self.map_source)
+        self.nav_client = NavClient()  # goals for Nav2 ("Move to pose")
+        self.executor.add_node(self.nav_client)
 
         self.build_panel()
 
@@ -154,7 +160,9 @@ class RobotApp:
         self.keyboard = KeyboardMode(
             self.drive_node, self.drive_widget, self.arm_node, self.joints_widget, arm_lock=self.grip_widget.busy,
             arm_locked_for_driving=lambda: self.mapping.mode == '3D' and self.mapping.state != IDLE,
-            busy_driving=lambda: driver.running, before=lambda: looker.stop('keyboard control'),
+            busy_driving=lambda: driver.running,
+            # a "Move to pose" drive ends, and its arm is free, before the keys take over
+            before=lambda: (self.nav_driver.stop('keyboard control', wait=True), looker.stop('keyboard control')),
             floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand,
             actions=KeyboardActions(self.click_target_widget, driver, grip_object, looker, self.grip_widget,
                                     {PutHere.NAME: put_here, PutInto.NAME: put_into}),
@@ -172,12 +180,30 @@ class RobotApp:
         self.annotations.warn_restarted()
         self.map_source.detections = self.annotations.apply_message
         self.mapping = Mapping(self.map_source, files, take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
-                               before=self.stop_grip_suggestions, after=self.start_grip_suggestions,
+                               before=self.before_mapping, after=self.after_mapping,
                                annotations=self.annotations)
+        # "Move to pose" (feature_definitions/move_to_pose.md): Nav2 and its relay run as long as a mapping does
+        self.nav_services = NavServices()
+        self.nav_driver = NavDriver(
+            self.drive_node, self.drive_widget, self.nav_client, self.nav_services, self.mapping, self.map_source,
+            self.grip_widget, self.click_target_widget.follower, MAPPING_POSE,
+            drawn_in=lambda: self.annotations.map_info['frame'],
+            busy=[(lambda: driver.running, 'The robot drives by itself ("Move Here"), STOP it first'),
+                  (lambda: self.keyboard.driving_by_hand, 'Keyboard control is on')])
+        self.grip_widget.on_stop.append(lambda: self.nav_driver.stop('STOP'))
 
         self.app = pn.serve({'/': self.page},
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
                             allow_websocket_origin=["*"], show=False)
+
+    def before_mapping(self):
+        self.stop_grip_suggestions()
+        self.nav_services.start(lidar_map=self.mapping.mode == '2D')
+
+    def after_mapping(self):
+        self.nav_driver.stop('the mapping has ended')
+        self.nav_services.stop()
+        self.start_grip_suggestions()
 
     def show_board_state(self, text):
         self.board_alert.param.update(object=text, visible=bool(text))
@@ -199,12 +225,13 @@ class RobotApp:
         slides = SlideView(titles=['RGB camera', 'Depth camera', '2D map', '3D map'], side_width=SIDE_WIDTH)
         map_2d = MapWidget(self.map_source, width=600, height=600, shown=lambda: slides.selected == 2).start()
         map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
-        # "Move to pose" cannot be used yet: driving there needs a navigation of its own
-        editor = MapEditor(map_2d, self.annotations, files=False).start()
+        editor = MapEditor(map_2d, self.annotations, move=self.nav_driver.move, stop=self.nav_driver.stop,
+                           files=False).start()
+        route = RouteDrawing(map_2d.plot, self.nav_driver).start()
         small_map = MapWidget(self.map_source, width=230, height=170, preview=True).start()
         MapDrawings(small_map.plot, self.annotations, small=True).start()
         depth = pn.Column(depth_keyboard.panel(), self.click_target_widget.depth_panel(), sizing_mode='stretch_width')
-        slides.views = [rgb, depth, editor.view(), map_3d.panel()]
+        slides.views = [rgb, depth, pn.Column(route.text, editor.view()), map_3d.panel()]
         slides.previews = [
             self.preview_image(stream_url(robot_host(), "8080", RGB_TOPIC, '&width=240&height=150&quality=50')),
             self.preview_image(stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)),
@@ -236,6 +263,7 @@ class RobotApp:
         self.closing = True
         self.board_watch.stop()
         self.keyboard.stop('the panel ends')
+        self.nav_driver.close()
         # Let the drive loop send its final zero command while the node still exists
         self.drive_widget._stop_event.set()
         self.drive_widget.periodic_thread.join(timeout=1.0)
@@ -244,6 +272,7 @@ class RobotApp:
         if self.mapping.state != IDLE:
             print('Stopping the mapping. For a large 3D map this can take up to a minute ...', flush=True)
         self.mapping.stop(wait=True)
+        self.nav_services.stop()
         self.app.stop()
         self.stop_grip_suggestions()
         self.planner.close()
@@ -251,6 +280,7 @@ class RobotApp:
         self.drive_node.destroy_node()
         self.depth_node.destroy_node()
         self.map_source.destroy_node()
+        self.nav_client.destroy_node()
         rclpy.try_shutdown()
 
 

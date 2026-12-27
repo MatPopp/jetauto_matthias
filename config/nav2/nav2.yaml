@@ -55,15 +55,15 @@ controller_server:
       model_dt: 0.05                # 1 / controller_frequency
       batch_size: 1000
       iteration_count: 1
-      vx_max: 0.25
+      vx_max: 0.3
       # Backwards only slowly: the lidar sees 110 deg to each side and nothing behind, there only the map and what
       # the costmaps remember protect. Needed to end in a pose that points back against the way it came
       vx_min: -0.08
-      vy_max: 0.15
-      wz_max: 0.8
-      vx_std: 0.12
-      vy_std: 0.08
-      wz_std: 0.5
+      vy_max: 0.18
+      wz_max: 0.96
+      vx_std: 0.144
+      vy_std: 0.096
+      wz_std: 0.6
       temperature: 0.3
       gamma: 0.015
       prune_distance: 1.5
@@ -83,7 +83,7 @@ controller_server:
         critical_weight: 20.0
         consider_footprint: true
         collision_cost: 10000.0
-        collision_margin_distance: 0.05
+        collision_margin_distance: 0.02
         near_goal_distance: 0.4
       GoalCritic:
         cost_power: 1
@@ -148,12 +148,13 @@ local_costmap:
           data_type: LaserScan
           marking: true
           clearing: true
+          max_obstacle_height: 2.0      # Nav2's default is 0: every point of the lidar, 13 cm up, is dropped
           raytrace_max_range: 3.0
           obstacle_max_range: 2.5
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        inflation_radius: 0.35
-        cost_scaling_factor: 4.0
+        inflation_radius: 0.22        # just over the body's corner radius (21 cm)
+        cost_scaling_factor: 8.0
 
 global_costmap:
   global_costmap:
@@ -170,6 +171,7 @@ global_costmap:
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_subscribe_transient_local: true
+        map_topic: /map_nav         # /map without what the lidar looks through (navigation/map_cleaner.py)
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         observation_sources: scan
@@ -178,9 +180,10 @@ global_costmap:
           data_type: LaserScan
           marking: true
           clearing: true
+          max_obstacle_height: 2.0      # Nav2's default is 0: every point of the lidar, 13 cm up, is dropped
           raytrace_max_range: 3.0
           obstacle_max_range: 2.5
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        inflation_radius: 0.35
-        cost_scaling_factor: 4.0
+        inflation_radius: 0.22        # just over the body's corner radius (21 cm)
+        cost_scaling_factor: 8.0

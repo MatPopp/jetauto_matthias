@@ -30,6 +30,7 @@ class MapSource(Node):
         super().__init__('map_source')
         self.lock = threading.Lock()
         self.map_msg, self.map_number = None, 0
+        self.cleaned_at = 0.0
         self._image, self._image_number = None, 0
         self.raw_cloud, self.cloud_number = None, 0
         self._cloud, self._cloud_number = None, 0
@@ -42,12 +43,22 @@ class MapSource(Node):
         kept = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                           durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, kept)
+        # The same without what the lidar looks through (map_cleaner.py, runs with a mapping): shown and saved instead
+        self.create_subscription(OccupancyGrid, '/map_nav', self.on_cleaned_map, kept)
         # Only RTAB-Map sends it. raw: some MB each time, decoded only if a page shows it
         self.create_subscription(PointCloud2, '/cloud_map', self.on_cloud, kept, raw=True)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
         self.create_subscription(String, OBJECTS_TOPIC, self.on_objects, 10)
 
     def on_map(self, msg):
+        if time.monotonic() - self.cleaned_at > self.MAX_AGE:
+            self.take_map(msg)
+
+    def on_cleaned_map(self, msg):
+        self.cleaned_at = time.monotonic()
+        self.take_map(msg)
+
+    def take_map(self, msg):
         with self.lock:
             self.map_msg, self.map_number = msg, self.map_number + 1
 
@@ -76,6 +87,7 @@ class MapSource(Node):
 
     def forget_map(self):
         """A new mapping starts: the old map is not shown any more."""
+        self.cleaned_at = 0.0
         with self.lock:
             self.map_msg, self.map_number = None, self.map_number + 1
             self.raw_cloud, self.cloud_number = None, self.cloud_number + 1

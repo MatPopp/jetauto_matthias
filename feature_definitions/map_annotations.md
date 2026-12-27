@@ -71,7 +71,7 @@ You check (containers are squares, objects are dots; the demo sends five, again 
 In the view "2D map" of the panel, its controls in the side bar below the mapping buttons; the small preview only shows.
 Files `NAME.annotations.json` beside the maps in `~/ros2_ws/src/slam/maps`, written with the map's "Save as";
 `current.annotations.json` while unsaved. A new mapping starts empty, after asking, with a copy in
-`~/.ros/annotation_backups`. "Move to pose" is disabled.
+`~/.ros/annotation_backups`. "Move to pose" drives the robot there ([move_to_pose.md](move_to_pose.md)).
 
 You check, in the panel:
 - "2D map": the modes, arrows, areas, markers and menus work as in the demo; the preview shows them too.

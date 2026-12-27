@@ -20,5 +20,6 @@ Every definition has the same structure:
 | [responsiveness.md](responsiveness.md): workers spread across the processor cores, so that the app stays responsive | in progress, step 1 of 3 accepted |
 | [gui_rework.md](gui_rework.md): one page with a strip of live previews and the chosen view large | implemented |
 | [map_annotations.md](map_annotations.md): pose arrows, areas, containers and objects in the 2D map | in progress, all 4 steps built, step 4 not yet accepted |
+| [move_to_pose.md](move_to_pose.md): the robot drives to a pose arrow of the 2D map | in progress, steps 1 to 3 of 4 accepted |
 
 States: idea, planned, in progress (with the step), implemented.

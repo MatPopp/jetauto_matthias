@@ -119,6 +119,8 @@ Put the tilt into the camera's transform. This changes the vendor file
 
 - [ ] accepted
 
+Driving to a pose of the map is defined in [move_to_pose.md](move_to_pose.md).
+
 with Nav2: goal and start pose by dragging on the 2D map, path shown in both views. Gets its own
 detailed plan first, because the robot then drives by itself. Known: the joystick loop sends zero speeds 20 times per
 second and must be paused, and STOP, joystick touch and a watchdog must end the drive.
