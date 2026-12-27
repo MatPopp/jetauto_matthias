@@ -25,6 +25,7 @@ from jetauto_panel.tracking.object_follower import BY_ODOMETRY, ObjectFollower
 from jetauto_panel.tracking.object_tracker import SEEN
 from jetauto_panel.arm.mover import ArmMover
 
+PICTURE_WIDTH = 'calc((100vh - 240px) * 1.6)'     # so that the whole picture fits into the window
 LOST_COLOR = '#40a0ff'
 RIM_COLOR = '#ff40ff'
 COLORS = {click_target.DEPTH: '#30ff30', click_target.FLOOR: '#ffa000', click_target.NONE: '#ff3030'}
@@ -59,15 +60,16 @@ class ClickTargetWidget:
         self.follower.listener = self.on_follow
         self.follower.depth_age = self.depth_age
 
-        self.camera = CameraCrosshair(src=stream_src, actions=list(menu.PICTURE_MENU), width=640)
-        self.text = pn.pane.Str('Click on something to see where it is.', width=640,
+        self.camera = CameraCrosshair(src=stream_src, actions=list(menu.PICTURE_MENU), pause_hidden=True,
+                                      sizing_mode='stretch_width', styles={'max-width': PICTURE_WIDTH})
+        self.text = pn.pane.Str('Click on something to see where it is.', sizing_mode='stretch_width',
                                 styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
-        self.status = pn.pane.Str('', width=640, styles={'font-family': 'monospace'})
+        self.status = pn.pane.Str('', sizing_mode='stretch_width', styles={'font-family': 'monospace'})
         self.camera.param.watch(self.on_click, 'clicked')
         self.camera.param.watch(self.on_choice, 'chosen')
-        self.stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)
+        self.stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)          # not shown: the page has one at the top
         self.stop_button.on_click(lambda event: self.stop_all())
-        self.col = pn.Column(self.camera, self.status, self.stop_button, self.text)
+        self.col = pn.Column(self.camera, self.status, self.text, sizing_mode='stretch_width')
 
     def panel(self):
         return self.col

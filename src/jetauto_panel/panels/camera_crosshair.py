@@ -45,6 +45,8 @@ class CameraCrosshair(JSComponent):
                                 doc="Size of the image in pixels, until the browser knows the real one")
     image_height = param.Integer(default=400, bounds=(1, None))
 
+    pause_hidden = param.Boolean(default=False, doc="The stream is only loaded while the pane is displayed")
+
     clicked = param.String(default="", doc='Last click as JSON {"x", "y", "n"}, "n" counts the clicks')
 
     crosshair = param.String(default="", doc='JSON {"x", "y", "color", "label"}, empty = none. '
@@ -275,11 +277,19 @@ class CameraCrosshair(JSComponent):
 
       img.addEventListener("load", () => { layout(); draw(); drawLine() })
       img.addEventListener("error", () => { img.alt = "video source not reachable: " + model.src })
-      model.on("src", () => { img.src = model.src })
+      let shown = !model.pause_hidden
+      const load = () => { if (shown) img.src = model.src; else img.removeAttribute("src") }     // ends the stream
+      if (model.pause_hidden) {
+        new IntersectionObserver((entries) => {
+          const now = entries[entries.length - 1].isIntersecting
+          if (now !== shown) { shown = now; load() }
+        }).observe(wrap)
+      }
+      model.on("src", load)
       model.on(["crosshair", "image_width", "image_height"], () => { layout(); draw() })
       model.on(["line", "image_width", "image_height"], drawLine)
 
-      img.src = model.src
+      load()
       layout()
       draw()
       drawLine()

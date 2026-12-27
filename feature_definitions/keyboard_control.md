@@ -22,7 +22,7 @@ in the manner of a first person shooter. It is switched on by a button and shows
 
 ## Operation
 
-The button "Keyboard control" is above the camera picture on the main page and on the navigation page. It opens a large
+The button "Keyboard control" is above the camera picture of the view "RGB camera". In the panel it takes the middle of the page (the strip and the side bar stay visible), elsewhere the whole window. It opens a large
 camera picture. A click into the picture captures the mouse (browser "pointer lock") and activates the mode. An
 indicator shows ACTIVE, the camera tilt, the gripper opening and the held keys. Esc ends the mode.
 

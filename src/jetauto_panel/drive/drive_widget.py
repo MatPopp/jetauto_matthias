@@ -28,7 +28,8 @@ class DriveNode(Node):
 
 
 class DriveWidget:
-    def __init__(self, ros_node: DriveNode, lin_vel=0.4, ang_vel=1.0, lin_dec=0.8, ang_dec=2):
+    def __init__(self, ros_node: DriveNode, lin_vel=0.4, ang_vel=1.0, lin_dec=0.8, ang_dec=2, joystick_size=300):
+        self.joystick_size = joystick_size
         self.node = ros_node
         self.lin_vel = lin_vel  # m/s at full joystick deflection
         self.ang_vel = ang_vel  # rad/s at full joystick deflection
@@ -40,8 +41,8 @@ class DriveWidget:
         self.build_panel()
 
     def build_panel(self):
-        self.linear_move_joystick = Joystick()
-        self.rotate_joystick = Joystick()
+        self.linear_move_joystick = Joystick(size=self.joystick_size)
+        self.rotate_joystick = Joystick(size=self.joystick_size)
 
         self.stick_row = pn.Row(self.rotate_joystick, pn.Spacer(sizing_mode="stretch_width"), self.linear_move_joystick)
         self.col = pn.Column(self.stick_row)

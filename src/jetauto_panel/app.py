@@ -28,7 +28,7 @@ from jetauto_panel.grip.put_into import PutInto
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
 from jetauto_panel.grip.drive_closer import DriveCloser
 from jetauto_panel.grip.grip_object import GripObject
-from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
+from jetauto_panel.tracking.click_target_widget import ClickTargetWidget, PICTURE_WIDTH
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
 from jetauto_panel.navigation.map_files import MapFiles, Refused
 from jetauto_panel.navigation.map_source import MapSource
@@ -39,13 +39,18 @@ from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
 # from lidar_widget import ScanNode, LidarWidget
-from jetauto_panel.panels.camera_stream import HtmlCameraPanel, robot_host, stream_url
+from jetauto_panel.panels.camera_crosshair import CameraCrosshair
+from jetauto_panel.panels.camera_stream import robot_host, stream_url
+from jetauto_panel.panels.slide_view import SlideView
 from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS
 from jetauto_panel.robot.depth_colorizer import DepthColorizer
 
 
 # Servos 1 - 5: the camera looks straight ahead (the vendor's action "horizontal", used for its 3D mapping, too)
 MAPPING_POSE = (500, 750, 0, 375, 500)
+
+
+SIDE_WIDTH = 450           # px, the controls beside the view (two joysticks of 200 px fit)
 
 
 class RobotApp:
@@ -105,8 +110,7 @@ class RobotApp:
         # once here and not once per browser page.
         self.stop_app_button = pn.widgets.Button(name="stop App")
         self.stop_app_button.on_click(self.stop_app_callback)
-        self.app_functions_row = pn.Row(self.stop_app_button)
-        # On both pages, above everything else
+        # At the top of the page
         self.board_alert = pn.pane.Alert('', alert_type='danger', visible=False)
         self.board_watch = BoardWatch(ask_driver(self.arm_node), self.show_board_state).start()
 
@@ -115,14 +119,14 @@ class RobotApp:
         # self.lidar_widget = LidarWidget(self.scan_node).panel()
         # self.astra_image_panel = VideoWidget(self.drive_node, RGB_TOPIC).panel()
         # the RGB pane: a click shows where the spot is (see feature_definitions/click_to_grip.md)
-        self.click_target_widget = ClickTargetWidget(self.arm_node, stream_url(robot_host(), "8080", RGB_TOPIC))
-        self.drive_widget = DriveWidget(self.drive_node)
-        self.drive_column = pn.Column(self.click_target_widget.panel(), self.drive_widget.panel())
+        rgb_url = stream_url(robot_host(), "8080", RGB_TOPIC)
+        depth_url = stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)
+        self.click_target_widget = ClickTargetWidget(self.arm_node, rgb_url)
+        self.drive_widget = DriveWidget(self.drive_node, joystick_size=200)
 
-        # self.usb_image_panel = VideoWidget(self.drive_node, DEPTH_TOPIC).panel()
-        self.usb_image_panel = HtmlCameraPanel(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS).panel()
-        self.joints_widget = JointsWidget(self.arm_node)
-        self.gripper_column = pn.Column(self.usb_image_panel, self.joints_widget.panel())
+        self.depth_view = CameraCrosshair(src=depth_url, pause_hidden=True, sizing_mode='stretch_width',
+                                          styles={'max-width': PICTURE_WIDTH})
+        self.joints_widget = JointsWidget(self.arm_node, joystick_size=200)
 
         self.grip_widget = GripWidget(self.arm_node, self.joints_widget)
         # "Look Here": the arm keeps the camera on the clicked object, ends with STOP, grip actions or arm input
@@ -155,7 +159,6 @@ class RobotApp:
         self.click_target_widget.put_into = put_into
         self.grip_widget.stop_hooks.append(driver.stop)
         self.grip_widget.stop_hooks.append(looker.stop)
-        self.grip_column = pn.Column(self.grip_widget.panel())
 
         # Keyboard control (feature_definitions/keyboard_control.md). STOP and grip actions end it, too
         self.keyboard = KeyboardMode(
@@ -170,42 +173,55 @@ class RobotApp:
         self.grip_widget.stop_hooks.append(self.keyboard.end_manual)
         self.grip_widget.on_stop.append(self.keyboard.stop)
         self.click_target_widget.keyboard = self.keyboard
-        self.drive_column.insert(0, KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC)).panel())
-
-        self.operator_row = pn.Row(self.gripper_column,
-                                   # self.lidar_widget,
-                                   self.drive_column,
-                                   self.grip_column)
-
-        self.col = pn.Column(self.board_alert, self.app_functions_row, self.operator_row)
 
         self.robot_model = RobotModel(self.map_source)
         robot_model.FOLDER.mkdir(parents=True, exist_ok=True)
         self.mapping = Mapping(self.map_source, MapFiles(), take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
                                before=self.stop_grip_suggestions, after=self.start_grip_suggestions)
 
-        self.app = pn.serve({'/': self.col, 'navigation': self.navigation_page},
+        self.app = pn.serve({'/': self.page},
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
                             allow_websocket_origin=["*"], show=False)
 
     def show_board_state(self, text):
         self.board_alert.param.update(object=text, visible=bool(text))
 
-    def navigation_page(self):
-        """http://<robot>:22222/navigation, called for every browser page that is opened.
+    def page(self):
+        """The page of the panel, called for every browser that opens it (feature_definitions/gui_rework.md).
 
-        The joysticks are the same objects as on the main page, so there is still only one sender of drive commands.
+        The camera pictures and controls are the same objects on every page, so there is still only one sender of drive
+        commands. The maps and the keyboard control belong to the page.
         """
-        stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=640)
+        stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=300)
         stop_button.on_click(lambda event: (self.grip_widget.stop(), self.click_target_widget.stop_all()))
-        camera = HtmlCameraPanel(robot_host(), "8080", RGB_TOPIC).panel()
         keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC))
         pn.state.on_session_destroyed(lambda context: keyboard.close())
-        views = pn.Tabs(('2D map', MapWidget(self.map_source).start().panel()))
-        views.append(('3D view', WorldWidget(self.robot_model, shown=lambda: views.active == 1).start().panel()))
-        maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), views)
-        return pn.Column(self.board_alert,
-                         pn.Row(maps, pn.Column(keyboard.panel(), camera, stop_button, self.drive_widget.panel())))
+
+        rgb = pn.Column(keyboard.panel(), self.click_target_widget.panel(), sizing_mode='stretch_width')
+        slides = SlideView(titles=['RGB camera', 'Depth camera', '2D map', '3D map'], side_width=SIDE_WIDTH)
+        map_2d = MapWidget(self.map_source, width=600, height=600, shown=lambda: slides.selected == 2).start()
+        map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
+        slides.views = [rgb, self.depth_view, map_2d.panel(), map_3d.panel()]
+        slides.previews = [
+            self.preview_image(stream_url(robot_host(), "8080", RGB_TOPIC, '&width=240&height=150&quality=50')),
+            self.preview_image(stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)),
+            MapWidget(self.map_source, width=230, height=170, preview=True).start().panel(),
+            WorldWidget(self.robot_model, width=230, height=170, preview=True).start().panel()]
+
+        cameras = pn.Column(self.joints_widget.panel(), self.grip_widget.panel())
+        maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), visible=False)
+
+        def choose(event):
+            cameras.visible, maps.visible = event.new < 2, event.new >= 2
+        slides.param.watch(choose, 'selected')
+        slides.side = [self.drive_widget.panel(), cameras, maps]
+
+        top = pn.Row(stop_button, self.stop_app_button, self.board_alert, sizing_mode='stretch_width')
+        return pn.Column(top, slides, sizing_mode='stretch_width')
+
+    @staticmethod
+    def preview_image(url):
+        return pn.pane.HTML(f'<img src="{url}" style="width:230px; display:block" alt="no picture">', width=230, height=150)
 
     def stop_app_callback(self, event):
         print("stop app")

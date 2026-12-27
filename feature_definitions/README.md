@@ -18,5 +18,6 @@ Every definition has the same structure:
 | [keyboard_control.md](keyboard_control.md): drive and look around with keyboard and mouse, like a first person game | steps 1 to 7 accepted |
 | [put_into.md](put_into.md): put the held object into a container or behind an edge | in progress, steps 0 and 1 of 3 accepted, steps 2 and 3 built, not yet accepted |
 | [responsiveness.md](responsiveness.md): workers spread across the processor cores, so that the app stays responsive | in progress, step 1 of 3 accepted |
+| [gui_rework.md](gui_rework.md): one page with a strip of live previews and the chosen view large | in progress, steps 1 and 2 of 4 accepted |
 
 States: idea, planned, in progress (with the step), implemented.

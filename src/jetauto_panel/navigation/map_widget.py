@@ -29,8 +29,11 @@ class MapWidget:
     MARGIN = 0.5               # m around the map
     AROUND = 3.0               # m around the robot, without a map
 
-    def __init__(self, source, width=700, height=700):
-        self.source = source
+    def __init__(self, source, width=700, height=700, preview=False, shown=lambda: True):
+        """preview: only the map, small, without axes and tools, and less often up to date."""
+        self.source, self.shown = source, shown      # shown: False while another view is chosen
+        if preview:
+            self.PERIOD_MS, self.MAP_EVERY = 1000, 2
         self.shown_map, self.shown_frame = 0, None
         self.turn = 0
         self.map_data = ColumnDataSource(dict(image=[], x=[], y=[], dw=[], dh=[]))
@@ -49,11 +52,15 @@ class MapWidget:
         plot.patch('x', 'y', source=self.body_data, fill_color='#2f7fd6', fill_alpha=0.7, line_color='#0b3d75')
         plot.patch('x', 'y', source=self.nose_data, fill_color='#ffd23c', line_color='#0b3d75')
         self.plot = plot
+        if preview:
+            plot.toolbar_location = None
+            plot.axis.visible = False
+            plot.min_border = 0
 
         self.fit_button = pn.widgets.Button(name='Show everything', width=150)
         self.fit_button.on_click(lambda event: self.fit())
         self.text = pn.pane.Str('', styles={'font-family': 'monospace', 'white-space': 'pre-wrap'}, width=width)
-        self.col = pn.Column(pn.pane.Bokeh(plot), self.fit_button, self.text)
+        self.col = pn.Column(pn.pane.Bokeh(plot), *([] if preview else [self.fit_button, self.text]))
         self.update()
 
     def panel(self):
@@ -65,6 +72,8 @@ class MapWidget:
         return self
 
     def update(self):
+        if not self.shown():
+            return
         number, image = self.source.map_image()
         frame = self.source.frame()
         mapping = frame == MAP

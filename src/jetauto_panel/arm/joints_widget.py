@@ -101,7 +101,8 @@ class HiwonderArmNode(Node):
 
 
 class JointsWidget:
-    def __init__(self, ros_node: HiwonderArmNode):
+    def __init__(self, ros_node: HiwonderArmNode, joystick_size=300):
+        self.joystick_size = joystick_size
         self.node = ros_node
         self.lin_vel = 0.3  # m per second
         self.ang_vel = 30.0  # degrees per second
@@ -183,20 +184,20 @@ class JointsWidget:
         return missing
 
     def build_panel(self):
-        self.linear_move_joystick = Joystick()
-        self.rotate_joystick = Joystick()
+        self.linear_move_joystick = Joystick(size=self.joystick_size)
+        self.rotate_joystick = Joystick(size=self.joystick_size)
         self.joystick_row = pn.Row(self.rotate_joystick, self.linear_move_joystick)
 
-        self.y_slider = pn.widgets.FloatSlider(name="y in m", start=-0.1, end=0.6, value=0.2, step=0.001)
+        self.y_slider = pn.widgets.FloatSlider(name="y in m", width=195, start=-0.1, end=0.6, value=0.2, step=0.001)
         self.y_slider.param.watch(self.IK_callback, "value")
 
-        self.z_slider = pn.widgets.FloatSlider(name="z in m", start=-0.05, end=0.6, value=0.4, step=0.001)
+        self.z_slider = pn.widgets.FloatSlider(name="z in m", width=195, start=-0.05, end=0.6, value=0.4, step=0.001)
         self.z_slider.param.watch(self.IK_callback, "value")
 
-        self.phi_slider = pn.widgets.FloatSlider(name="phi left / right", start=-90, end=90, value=0, direction="rtl")
+        self.phi_slider = pn.widgets.FloatSlider(name="phi left / right", width=195, start=-90, end=90, value=0, direction="rtl")
         self.phi_slider.param.watch(self.IK_callback, "value")
 
-        self.alpha_slider = pn.widgets.FloatSlider(name="alpha / down", start=-90, end=90, value=0, step=0.1)
+        self.alpha_slider = pn.widgets.FloatSlider(name="alpha / down", width=195, start=-90, end=90, value=0, step=0.1)
         self.alpha_slider.param.watch(self.IK_callback, "value")
 
         self.gripper_slider = pn.widgets.IntSlider(name="grip", start=0, end=999, value=500)

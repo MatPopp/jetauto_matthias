@@ -76,7 +76,10 @@ class WorldWidget:
     PERIOD_MS = 100
     MAP_EVERY = 20             # new points and a new map at most every 20th time (2 s): about 1 MB
 
-    def __init__(self, model, width=700, height=640, shown=lambda: True):
+    def __init__(self, model, width=700, height=640, shown=lambda: True, preview=False):
+        """preview: only the view, small, without buttons, and less often up to date."""
+        if preview:
+            self.PERIOD_MS = 500             # the points and the map every 10 s
         self.source = model.source
         self.model, self.shown = model, shown        # shown: False while the view is in a tab behind another one
         self.view = WorldView(width=width, view_height=height)
@@ -96,6 +99,8 @@ class WorldWidget:
         self.text = pn.pane.Str('', width=width, styles={'font-family': 'monospace', 'white-space': 'pre-wrap'})
         self.col = pn.Column(self.view, pn.Row(self.above, self.behind, self.follow),
                              self.colors, pn.Row(self.lidar, self.floor), self.text)
+        if preview:
+            self.col = pn.Column(self.view)
         self.update()
 
     def panel(self):

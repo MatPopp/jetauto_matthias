@@ -9,6 +9,9 @@ the pointer again. `run` is new with every capture.
 While Ctrl is held, the mouse moves the crosshair instead: nothing is added to x, y and no drive key counts.
 Only the latest value reaches Python, so a short tap is counted (taps: key -> presses so far), as the mouse way adds up.
 Esc, another window or tab, or `state` with active = false for this run end it.
+
+The large picture covers the window. Inside an element with the attribute data-keyboard-area it covers only that
+element, and it ends when the button is not displayed any more (another view was chosen).
 """
 import json
 
@@ -152,6 +155,24 @@ class KeyboardControl(JSComponent):
       }
 
 
+      // the element the picture covers, if the page names one; also through the shadow roots around this component
+      function findArea() {
+        for (let e = root; e; e = e.parentElement || (e.getRootNode && e.getRootNode().host))
+          if (e.hasAttribute && e.hasAttribute("data-keyboard-area")) return e
+        return null
+      }
+      let cover = null
+      function fit() {
+        if (!cover || screen.style.display === "none") return
+        const r = cover.getBoundingClientRect()
+        Object.assign(screen.style, { left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px",
+                                      right: "auto", bottom: "auto" })
+      }
+      const resized = new ResizeObserver(fit)
+      new IntersectionObserver((entries) => {       // another view was chosen
+        if (cover && screen.style.display !== "none" && !root.getClientRects().length) shut()
+      }).observe(root)
+
       function stop() {                 // gives up the control
         if (run) model.report = JSON.stringify({ run, end: true })
         run = null
@@ -168,6 +189,7 @@ class KeyboardControl(JSComponent):
         stop()
         screen.style.display = "none"
         picture.removeAttribute("src")
+        resized.disconnect()
       }
 
       function onKey(event) {
@@ -243,12 +265,15 @@ class KeyboardControl(JSComponent):
       const listeners = [[window, "keydown", onKey], [window, "keyup", onKey], [document, "mousemove", onMouse],
                          [document, "mousedown", onButton],
                          [document, "pointerlockchange", onLock], [window, "blur", away], [window, "pagehide", away],
-                         [document, "visibilitychange", hidden], [window, "beforeunload", leaving]]
+                         [document, "visibilitychange", hidden], [window, "beforeunload", leaving],
+                         [window, "resize", fit], [window, "scroll", fit]]
       for (const [target, name, f] of listeners) target.addEventListener(name, f, true)
 
       open.onclick = () => {
         open.blur()
         screen.style.display = "flex"
+        cover = findArea()
+        if (cover) { resized.observe(cover); fit() }
         picture.src = model.src
         say("Click into the picture to take control", false)
       }

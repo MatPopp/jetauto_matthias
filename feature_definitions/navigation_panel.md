@@ -2,6 +2,9 @@
 
 State: in progress. Steps 1 to 4 are built. Step 1 was accepted by going on to step 2, steps 2 to 4 wait for your acceptance.
 
+Since the rework of the GUI ([gui_rework.md](gui_rework.md)) there is no `/navigation` page any more: the maps are the
+views "2D map" and "3D map" of the panel. The steps below describe them as they were built.
+
 ## Goal and use case
 
 The vendor's examples build 2D maps (lidar) and 3D worlds (RTAB-Map), but show them only in RViz. This page shows both in

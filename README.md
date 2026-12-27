@@ -63,7 +63,9 @@ cd ~/jetauto_matthias
 
 (`scripts/jetauto_panel_server.py` does the same, for the old way to start it.)
 
-Then open `http://<robot-ip>:22222` in a browser.
+Then open `http://<robot-ip>:22222` in a browser. On the left are small, live versions of the views (RGB camera, depth camera,
+2D map, 3D map), a click shows one large in the middle. The controls on the right belong to that view
+([gui_rework.md](feature_definitions/gui_rework.md)).
 The `.venv` holds `panel`, but not ROS, so start it from a shell where ROS 2 is sourced (see above).
 Ctrl+C or the "stop App" button stops it, the chassis gets a last zero velocity command.
 
@@ -169,8 +171,7 @@ there (also in the context menu of the camera picture). **It moves robot and arm
 
 ### Navigation page
 
-`http://<robot-ip>:22222/navigation` shows a 2D map with the robot and the lidar points, next to the camera picture and the
-same joysticks as on the main page.
+The view "2D map" shows the map with the robot and the lidar points.
 
 - "2D mapping" builds the map with the lidar (slam_toolbox), "3D mapping" with camera and lidar (RTAB-Map). For 3D **the arm
   moves** to a pose that looks straight ahead and is locked there until "Stop mapping". The panel asks before.
@@ -180,10 +181,10 @@ same joysticks as on the main page.
   delete old copies there by hand (often around 100 MB each).
 - The grip suggestions pause during a mapping. The output of the mapping programs is in `/tmp/jetauto_mapping.log`.
 
-- The tab "3D view" shows the robot's own model at its place, with the arm and the gripper. Mouse: left = turn, right = move,
+- The view "3D map" shows the robot's own model at its place, with the arm and the gripper. Mouse: left = turn, right = move,
   wheel = zoom. Touch: one finger = turn, two = move and zoom. The arm is drawn where it was *sent*, not where it was
   measured: the model shows neither the way there nor a blocked servo. The wheels do not turn.
-- During a 3D mapping the tab "3D view" also shows its points (one per 5 cm), in the colors of the camera or by height, new
+- During a 3D mapping the view "3D map" also shows its points (one per 5 cm), in the colors of the camera or by height, new
   ones every 2 s. The lidar points and the 2D map on the floor can be switched on. After the mapping its last map stays,
   without the robot: its place in the map is not known any more.
 - The model is made from the vendor's files at the first start (about 10 s) and kept in `data/robot_model/` (not in git).
@@ -212,7 +213,7 @@ Plan and state: [navigation_panel.md](feature_definitions/navigation_panel.md)
   - `tracking/`: `click_target*.py` turn a click in the RGB pane into a position in robot coordinates,
     `object_tracker.py` and `object_follower.py` follow that object in the image and in the odom frame
   - `grip/`: grip suggestions and gripping, `grip_object.py` finds the grips of the clicked object and grips it ("Grip Object")
-  - `navigation/`: the maps and the 3D view of the navigation page
+  - `navigation/`: the maps and the 3D view
 - `tools/`: measurements on the real robot. `approach_record.py FOLDER` records a drive (commands, odometry, gyro, servos,
   camera; it only listens). `arm_trace.py` **moves the arm**.
 - `tests/`: automated tests with a simulated robot

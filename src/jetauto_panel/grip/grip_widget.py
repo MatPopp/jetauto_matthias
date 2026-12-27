@@ -73,11 +73,11 @@ class GripWidget:
         self.stop_button.on_click(lambda event: self.stop())
         self.select = pn.widgets.Select(name='Object', options={}, width=310)
         self.select.param.watch(lambda event: self.draw(), 'value')
-        self.status = pn.pane.Str('Start with "Imaging position".', width=640)
-        self.timing_text = pn.pane.Str('', width=640, styles={'color': '#666', 'font-size': '12px'})
+        self.status = pn.pane.Str('Start with "Imaging position".', sizing_mode='stretch_width')
+        self.timing_text = pn.pane.Str('', sizing_mode='stretch_width', styles={'color': '#666', 'font-size': '12px'})
         self.correction_text = pn.widgets.StaticText(name='Correction', value='')
         self.show_correction()
-        self.picture = pn.pane.JPG(None, width=640)
+        self.picture = pn.pane.JPG(None, sizing_mode='scale_width')
         self.put_angle = pn.widgets.FloatInput(
             name='Put down at angle (°), empty = as gripped', value=None, step=15, width=310,
             description='Direction in which the fingers close, seen from above: 0 = forward / back, '
