@@ -1,0 +1,127 @@
+"""The store of what is drawn into the map. No ROS, no browser."""
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+from jetauto_panel.navigation.annotations import AnnotationStore
+from jetauto_panel.navigation.map_files import Refused
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.store = AnnotationStore(self.folder)
+
+    def test_pose_list(self):
+        a, b = self.store.add_pose(1, 2, 0), self.store.add_pose(3, 4, 3 * math.pi)
+        self.assertAlmostEqual(abs(b.yaw), math.pi)
+        for pose in (a, b, a):
+            self.store.add_to_list(pose.id)
+        self.assertEqual(self.store.move_in_list(1, -1), 0)
+        self.assertEqual(self.store.pose_list, [b.id, a.id, a.id])
+        self.assertEqual(self.store.move_in_list(0, -1), 0)
+        self.store.remove_from_list(2)
+        self.store.delete_pose(a.id)
+        self.assertEqual((list(self.store.poses), self.store.pose_list), ([b.id], [b.id]))
+
+    def test_unsaved_work_survives(self):
+        pose = self.store.add_pose(1, 2, 0.5)
+        self.store.add_to_list(pose.id)
+        again = AnnotationStore(self.folder)
+        self.assertEqual((again.poses, again.pose_list), ({pose.id: pose}, [pose.id]))
+        self.assertNotEqual(again.add_pose(0, 0, 0).id, pose.id)
+
+    def test_save_and_open(self):
+        self.store.note_map('map', 0.05, [-3, -2.5])
+        first = self.store.add_pose(1, 2, 0)
+        self.store.save_as('room')
+        self.assertFalse(self.store.path('current').exists())
+        other = AnnotationStore(self.folder)
+        other.open('room')
+        self.assertEqual(other.poses, {first.id: first})
+        self.assertEqual((other.map_info['frame'], other.warning), ('map', ''))
+        data = json.loads(self.store.path('room').read_text())
+        self.assertEqual((data['version'], data['name'], data['map']['resolution']), (1, 'room', 0.05))
+
+    def test_never_overwritten(self):
+        self.store.add_pose(1, 2, 0)
+        self.store.save_as('room')
+        before = self.store.path('room').read_text()
+        other = AnnotationStore(self.folder)
+        other.add_pose(5, 5, 0)
+        for name in ('room', 'current', '../x', ''):
+            with self.assertRaises(Refused):
+                other.save_as(name)
+        self.assertEqual(self.store.path('room').read_text(), before)
+
+    def test_drawn_without_map(self):
+        self.store.note_map('odom')
+        self.store.add_pose(0, 0, 0)
+        self.assertIn('without a map', AnnotationStore(self.folder).warning)
+
+    def test_areas(self):
+        rect = self.store.add_area('rect', [(2, 1), (0, 0)])
+        self.assertEqual((rect.points, rect.size()), ([[2, 1], [0, 1], [0, 0], [2, 0]], 2.0))
+        self.assertTrue(rect.contains(1, 0.5))
+        self.assertFalse(rect.contains(1, 1.5))
+        # a triangle drawn with many points keeps only its corners, roughly
+        way = [(i / 50, 0) for i in range(51)] + [(1 - i / 100, i / 50) for i in range(1, 51)] + [(0, 0.5)]
+        free = self.store.add_area('free', way)
+        self.assertLess(len(free.points), 8)
+        self.assertTrue(free.contains(0.3, 0.2))
+        self.assertIsNone(self.store.add_area('rect', [(0, 0), (1, 0.01)]))
+        self.assertIsNone(self.store.add_area('free', [(0, 0), (1, 0), (2, 0)]))
+        self.store.rename_area(rect.id, '  kitchen ')
+        self.store.rename_area(rect.id, ' ')
+        again = AnnotationStore(self.folder)
+        self.assertEqual([a.name for a in again.areas.values()], ['kitchen', free.name])
+        self.assertNotIn(again.add_pose(0, 0, 0).id, again.areas)
+        again.delete_area(rect.id)
+        self.assertEqual(list(again.areas), [free.id])
+
+    def test_markers_by_hand_and_from_a_detector(self):
+        hand = self.store.add_marker('container', 1, 2)
+        items = [dict(id='a', kind='object', x=0, y=0, label='sock'), dict(id='b', kind='container', x=1, y=1)]
+        self.store.set_detections('cam', items)
+        first = {m.key: m for m in self.store.markers.values() if m.source == 'cam'}
+        revision = self.store.revision
+        self.store.set_detections('cam', [dict(items[0], x=0.01), items[1]])       # hardly moved: nothing changes
+        self.assertEqual(self.store.revision, revision)
+        self.store.set_detections('cam', [dict(items[0], x=0.5), items[1]])
+        self.assertEqual(self.store.markers[first['a'].id].x, 0.5)
+        self.store.delete_marker(first['a'].id)
+        again = AnnotationStore(self.folder)
+        again.set_detections('cam', items)                                         # the deleted one stays deleted
+        self.assertEqual(sorted(m.key for m in again.markers.values()), ['', 'b'])
+        again.set_detections('cam', [])
+        self.assertEqual(list(again.markers), [hand.id])
+
+    def test_bad_detections(self):
+        ok = '{"source": "cam", "frame": "map", "objects": [{"id": 1, "kind": "object", "x": 1, "y": 2}]}'
+        self.store.apply_message(ok, 'map')
+        before = dict(self.store.markers)
+        for text, frame in ((ok, 'odom'), ('nonsense', 'map'), ('[1]', 'map'), (ok.replace('object"', 'cat"'), 'map'),
+                            (ok.replace('"x": 1', '"x": NaN'), 'map'), (ok.replace('"cam"', '"manual"'), 'map')):
+            with self.assertRaises(Refused, msg=text):
+                self.store.apply_message(text, frame)
+        self.assertEqual(self.store.markers, before)
+
+    def test_broken_files(self):
+        self.store.path('bad').write_text('{"version": 1')
+        pose = self.store.add_pose(1, 1, 0)
+        for name in ('bad', 'missing'):
+            with self.assertRaises(Refused):
+                self.store.open(name)
+        self.assertEqual(self.store.poses, {pose.id: pose})
+        self.store.path('current').write_text('nonsense')
+        again = AnnotationStore(self.folder)
+        self.assertIn('cannot be read', again.warning)
+        self.assertEqual(self.store.path('current').with_suffix('.broken').read_text(), 'nonsense')
+
+
+if __name__ == '__main__':
+    unittest.main()

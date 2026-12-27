@@ -230,6 +230,7 @@ Each widget also runs on its own, instead of the whole panel:
 | `jetauto_panel.arm.joints_widget` | arm: servo sliders 1-5, grip, y / z / alpha / phi with joysticks | 22222 |
 | `jetauto_panel.drive.drive_widget` | chassis joysticks, publishes `/controller/cmd_vel` | 22221 |
 | `jetauto_panel.navigation.map_widget` | only the 2D map | 22221 |
+| `jetauto_panel.navigation.map_demo` | demo of the 2D map, without robot | 22225 |
 | `jetauto_panel.panels.world_view.world_view` | demo of the 3D view, without robot | 22223 |
 | `jetauto_panel.robot.lidar_widget` | lidar scan from `/scan` | 22221 |
 
