@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""A simulated mecanum robot for trying Nav2 without the real one: map, lidar, odometry and tf. Nothing real moves.
+
+    ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=1 python3 tools/nav_sim.py                # starts Nav2, drives the goals, reports
+    ... python3 tools/nav_sim.py --nav-topic controller/cmd_vel --no-nav2         # only the robot
+
+It refuses to run on the robot's own ROS domain (0). The room: 6 x 5 m with a box in the middle. The chassis follows
+its speeds 0.2 s late and ignores speeds below 4 cm/s, as measured on the robot.
+"""
+import argparse
+import math
+import os
+import subprocess
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+import rclpy
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import TransformStamped, Twist
+from nav2_msgs.action import NavigateToPose
+from nav_msgs.msg import OccupancyGrid, Odometry
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import LaserScan
+from tf2_ros import TransformBroadcaster
+
+ROOT = Path(__file__).resolve().parent.parent
+RES, LOW, SIZE = 0.05, (-1.0, -2.5), (120, 100)              # map: cells of 5 cm, lower left corner, 6 x 5 m
+BOX = (1.6, 2.0, -0.4, 0.4)                                   # x0, x1, y0, y1
+BODY = (0.16, 0.14)                                           # half length, half width
+# name, start (x, y, yaw), goal (x, y, yaw)
+GOALS = [('0.5 m ahead', (0, 0, 0), (0.5, 0.0, 0.0)),
+         ('2 m, to the side', (0, 0, 0), (1.0, 1.7, math.pi / 2)),
+         ('4 m, around the box', (0, 0, 0), (4.0, 0.0, 0.0)),
+         ('behind the robot', (2.5, 1.2, 0), (0.0, 1.2, 0.0)),
+         ('around the box, turned back', (0, -0.2, 0), (3.2, 0.3, math.pi))]
+
+
+def room():
+    grid = np.zeros((SIZE[1], SIZE[0]), np.int8)
+    grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 100
+    x0, x1, y0, y1 = BOX
+    i0, i1 = (int(round((v - LOW[0]) / RES)) for v in (x0, x1))
+    j0, j1 = (int(round((v - LOW[1]) / RES)) for v in (y0, y1))
+    grid[j0:j1, i0:i1] = 100
+    return grid
+
+
+def wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+class Robot(Node):
+    DT, DELAY = 0.02, 0.2
+
+    def __init__(self, nav_topic):
+        super().__init__('nav_sim')
+        self.grid = room()
+        cells = np.argwhere(self.grid == 100)
+        self.walls = np.column_stack([cells[:, 1], cells[:, 0]]) * RES + LOW + RES / 2
+        self.pose = np.zeros(3)
+        self.velocity = np.zeros(3)
+        self.commands = deque()
+        self.wanted, self.wanted_at = np.zeros(3), 0.0
+        self.trace = None
+        self.create_subscription(Twist, nav_topic, self.on_command, 10)
+        self.tf = TransformBroadcaster(self)
+        self.odom = self.create_publisher(Odometry, 'odom', 10)
+        self.scans = [self.create_publisher(LaserScan, name, 10) for name in ('scan', 'scan_nav')]
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.map = self.create_publisher(OccupancyGrid, 'map', latched)
+        self.publish_map()
+        self.create_timer(self.DT, self.step)
+        self.create_timer(0.1, self.publish_scan)
+
+    def on_command(self, msg):
+        self.commands.append((time.monotonic() + self.DELAY, np.array([msg.linear.x, msg.linear.y, msg.angular.z])))
+
+    def publish_map(self):
+        m = OccupancyGrid()
+        m.header.frame_id, m.header.stamp = 'map', self.get_clock().now().to_msg()
+        m.info.resolution, m.info.width, m.info.height = RES, SIZE[0], SIZE[1]
+        m.info.origin.position.x, m.info.origin.position.y = LOW
+        m.info.origin.orientation.w = 1.0
+        m.data = self.grid.flatten().tolist()
+        self.map.publish(m)
+
+    def step(self):
+        now = time.monotonic()
+        while self.commands and self.commands[0][0] <= now:
+            self.wanted_at, self.wanted = self.commands.popleft()
+        v = self.wanted.copy()
+        if math.hypot(v[0], v[1]) < float(os.environ.get("DEADBAND", 0.04)) and abs(v[2]) < 0.2:
+            v[:] = 0.0
+        self.velocity = v                                     # the chassis keeps the last speed, as the real one
+        c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+        self.pose += self.DT * np.array([c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]])
+        self.pose[2] = wrap(self.pose[2])
+        if self.trace is not None:
+            self.trace.append((now, *self.pose, *v, self.distance_to_walls()))
+
+        stamp = self.get_clock().now().to_msg()
+        transforms = []
+        for parent, child, pose in (('map', 'odom', (0, 0, 0)), ('odom', 'base_footprint', self.pose)):
+            t = TransformStamped()
+            t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, parent, child
+            t.transform.translation.x, t.transform.translation.y = float(pose[0]), float(pose[1])
+            t.transform.rotation.z, t.transform.rotation.w = math.sin(pose[2] / 2), math.cos(pose[2] / 2)
+            transforms.append(t)
+        self.tf.sendTransform(transforms)
+        o = Odometry()
+        o.header.stamp, o.header.frame_id, o.child_frame_id = stamp, 'odom', 'base_footprint'
+        o.pose.pose.position.x, o.pose.pose.position.y = float(self.pose[0]), float(self.pose[1])
+        o.pose.pose.orientation = transforms[1].transform.rotation
+        o.twist.twist.linear.x, o.twist.twist.linear.y, o.twist.twist.angular.z = (float(a) for a in self.velocity)
+        self.odom.publish(o)
+
+    def distance_to_walls(self):
+        """From the body (a rectangle) to the nearest wall cell."""
+        c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+        p = (self.walls - self.pose[:2]) @ np.array([[c, -s], [s, c]])
+        outside = np.maximum(np.abs(p) - BODY, 0.0)
+        return float(np.hypot(*outside.T).min() - RES / 2)
+
+    def publish_scan(self):
+        angles = np.radians(np.arange(-108.0, 111.0, 0.9))     # as measured: the robot's lidar is blind behind
+        steps = np.arange(0.02, 6.0, 0.02)
+        world = angles + self.pose[2]
+        x = self.pose[0] + np.outer(np.cos(world), steps)
+        y = self.pose[1] + np.outer(np.sin(world), steps)
+        i = np.clip(((x - LOW[0]) / RES).astype(int), 0, SIZE[0] - 1)
+        j = np.clip(((y - LOW[1]) / RES).astype(int), 0, SIZE[1] - 1)
+        hit = self.grid[j, i] == 100
+        ranges = np.where(hit.any(1), steps[np.argmax(hit, 1)], np.inf)
+        m = LaserScan()
+        m.header.frame_id, m.header.stamp = 'base_footprint', self.get_clock().now().to_msg()
+        m.angle_min, m.angle_max = float(angles[0]), float(angles[-1])
+        m.angle_increment = float(angles[1] - angles[0])
+        m.range_min, m.range_max = 0.02, 8.0
+        m.ranges = ranges.astype(np.float32).tolist()
+        for scan in self.scans:
+            scan.publish(m)
+
+
+def spin_until(node, done, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not done():
+        rclpy.spin_once(node, timeout_sec=0.01)
+    return done()
+
+
+def report(name, goal, trace, ok, seconds):
+    t = np.array(trace)
+    moving = np.hypot(t[:, 4], t[:, 5]) > 0.05
+    far = np.hypot(t[:, 1] - goal[0], t[:, 2] - goal[1]) > 1.0
+    heading = np.degrees(np.abs(np.arctan2(t[:, 5], t[:, 4])))[moving & far]     # between looking and driving
+    path = float(np.hypot(np.diff(t[:, 1]), np.diff(t[:, 2])).sum())
+    back = -np.minimum(t[1:, 4], 0.0) * np.diff(t[:, 0])     # metres driven backwards, sample by sample
+    end = t[-1]
+    print(f'{name}: {"arrived" if ok else "FAILED"} after {seconds:.1f} s, {path:.2f} m driven, '
+          f'{math.hypot(end[1] - goal[0], end[2] - goal[1]) * 100:.0f} cm and {math.degrees(abs(wrap(end[3] - goal[2]))):.0f} deg off, '
+          f'walls >= {t[:, 7].min() * 100:.0f} cm, backwards {back.sum():.2f} m ({back[far[1:]].sum():.2f} m of it farther than 1 m, at most {-min(0.0, t[:, 4].min()):.2f} m/s)'
+          + (f', farther than 1 m: heading off {np.median(heading):.0f} deg (median), {np.percentile(heading, 90):.0f} deg (90 %)'
+             if len(heading) else ''), flush=True)
+
+
+def main():
+    args = argparse.ArgumentParser()
+    args.add_argument('--nav-topic', default='nav/cmd_vel')
+    args.add_argument('--no-nav2', action='store_true')
+    args.add_argument('--only', type=int, help='number of one goal')
+    args = args.parse_args()
+    if os.environ.get('ROS_DOMAIN_ID') in (None, '', '0'):
+        sys.exit('Not on ROS_DOMAIN_ID 0: that is the robot. Set ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=1')
+    rclpy.init()
+    robot = Robot(args.nav_topic)
+    if args.no_nav2:
+        rclpy.spin(robot)
+        return
+    log = open('/tmp/nav_sim_nav2.log', 'w')
+    nav2 = subprocess.Popen(['ros2', 'launch', str(ROOT / 'launch' / 'nav2.launch.py')], stdout=log,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        client = ActionClient(robot, NavigateToPose, 'navigate_to_pose')
+        if not spin_until(robot, client.server_is_ready, 40.0):
+            sys.exit('Nav2 did not come up, see /tmp/nav_sim_nav2.log')
+        spin_until(robot, lambda: False, 4.0)                 # the costmaps fill
+        for number, (name, start, goal) in enumerate(GOALS):
+            if args.only is not None and number != args.only:
+                continue
+            robot.pose = np.array(start, float)
+            robot.wanted = np.zeros(3)
+            spin_until(robot, lambda: False, 2.0)
+            message = NavigateToPose.Goal()
+            message.pose.header.frame_id = 'map'
+            message.pose.pose.position.x, message.pose.pose.position.y = float(goal[0]), float(goal[1])
+            message.pose.pose.orientation.z, message.pose.pose.orientation.w = math.sin(goal[2] / 2), math.cos(goal[2] / 2)
+            robot.trace = []
+            begin = time.monotonic()
+            sent = client.send_goal_async(message)
+            spin_until(robot, sent.done, 5.0)
+            handle = sent.result()
+            ok = False
+            if handle.accepted:
+                result = handle.get_result_async()
+                if spin_until(robot, result.done, 90.0):
+                    ok = result.result().status == GoalStatus.STATUS_SUCCEEDED
+                else:
+                    handle.cancel_goal_async()
+            report(name, goal, robot.trace or [(0, *robot.pose, 0, 0, 0, 0)], ok, time.monotonic() - begin)
+            robot.trace = None
+    finally:
+        os.killpg(nav2.pid, 2)
+        nav2.wait(20)
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
