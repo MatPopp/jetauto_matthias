@@ -22,6 +22,6 @@ Every definition has the same structure:
 | [map_annotations.md](map_annotations.md): pose arrows, areas, containers and objects in the 2D map | in progress, all 4 steps built, step 4 not yet accepted |
 | [map_memory.md](map_memory.md): the panel goes on with the map it had when it last ran | done, accepted |
 | [move_to_pose.md](move_to_pose.md): the robot drives to a pose arrow of the 2D map | in progress, steps 1 to 3 of 4 accepted |
-| [search_mode.md](search_mode.md): find objects and containers while driving, and note them in the 2D map | in progress, steps 0 to 2 of 3 accepted, step 3 without the panel's side |
+| [search_mode.md](search_mode.md): find objects and containers while driving, and note them in the 2D map | implemented |
 
 States: idea, planned, in progress (with the step), implemented.

@@ -55,6 +55,18 @@ class Drive(unittest.TestCase):
             place = np.array([thing[0] + thing[1], thing[2] + thing[3]]) / 2000
             self.assertLess(min(np.hypot(*(e.center - place)) for e in memory.noted()), 0.03)
 
+    def test_goes_on_with_what_is_in_the_map(self):
+        before = look(Memory(), [A, B, C], times=3)
+        known = [dict(id=str(e.id), kind=e.kind, x=e.center[0], y=e.center[1], outline=e.outline.tolist(), size=list(e.size),
+                      height=e.height) for e in before.noted()]
+        memory = Memory()
+        memory.load(known, next_id=20)
+        self.assertEqual(len(memory.noted()), 3)
+        look(memory, [A, B, C, cube(1000, 50)], times=3)
+        self.assertEqual(sorted(e.id for e in memory.noted()), sorted([e.id for e in before.noted()] + [20]))
+        look(memory, [B, C, cube(1000, 50)], times=EMPTY)
+        self.assertEqual(len(memory.noted()), 3)
+
     def test_two_things_side_by_side_stay_two(self):
         self.assertEqual(self.kinds(look(Memory(), [cube(800, 0), cube(800, 70)], times=6)), [OBJECT] * 2)
 

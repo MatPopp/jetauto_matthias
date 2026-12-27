@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from jetauto_panel.navigation.map_files import Refused
@@ -21,9 +21,11 @@ CURRENT = 'current'
 CONTAINER, OBJECT = 'container', 'object'
 MANUAL = 'manual'              # source of a marker placed by hand
 MOVED = 0.03                   # m, a detection that moves less than this stays where it was: no new file each time
+RESIZED = 0.015                # m, the same for its size and height
 MIN_SIDE = 0.1                 # m, a smaller rectangle was not meant
 MIN_AREA = 0.02                # m2, the same for a free-hand outline
 THINNED = 0.03                 # m, a free-hand outline may move by this much when points are left out
+SHAPE = ('outline', 'height', 'size')
 NOT_WRITTEN = 'The annotations are not saved'
 RESTARTED = ('These positions are from before the panel was restarted: they only fit again once their map can be '
              'opened again.')
@@ -50,11 +52,7 @@ class Area:
         return polygon_size(self.points)
 
     def contains(self, x, y):
-        inside = False
-        for (ax, ay), (bx, by) in zip(self.points, self.points[1:] + self.points[:1]):
-            if (ay > y) != (by > y) and x < ax + (y - ay) / (by - ay) * (bx - ax):
-                inside = not inside
-        return inside
+        return inside(self.points, x, y)
 
 
 @dataclass(frozen=True)
@@ -66,6 +64,27 @@ class Marker:
     label: str = ''
     source: str = MANUAL       # or the name of the detector
     key: str = ''              # the id the detector gave it
+    outline: list = field(default_factory=list)        # [[x, y], ...] on the floor, may be empty: only a point is known
+    height: float = 0.0        # m
+    size: list = field(default_factory=list)           # m, long and narrow side
+
+    def contains(self, x, y):
+        return inside(self.outline, x, y)
+
+    def differs(self, other):
+        """True if the detector's new values are worth a change."""
+        return (self.kind, self.label, len(self.size), bool(self.outline)) != \
+            (other.kind, other.label, len(other.size), bool(other.outline)) \
+            or math.hypot(self.x - other.x, self.y - other.y) >= MOVED or abs(self.height - other.height) >= RESIZED \
+            or any(abs(a - b) >= RESIZED for a, b in zip(self.size, other.size))
+
+
+def inside(points, x, y):
+    result = False
+    for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+        if (ay > y) != (by > y) and x < ax + (y - ay) / (by - ay) * (bx - ax):
+            result = not result
+    return result
 
 
 def polygon_size(points):
@@ -103,6 +122,8 @@ class AnnotationStore:
         self.poses, self.pose_list = {}, []                               # id -> Pose, ids in the wanted order
         self.areas, self.markers = {}, {}                                 # id -> Area, id -> Marker
         self.ignored = set()                   # (source, key) of detections the user has deleted
+        self.deleted = {}                      # the same -> Marker, while the detector still sees it
+        self.replaced = 0                      # changes when the drawings are those of another map
         self.next_id = 1
         if self.folder is not None and self.path(CURRENT).exists():
             try:
@@ -158,6 +179,7 @@ class AnnotationStore:
             self.name, self.warning = CURRENT, ''
             self.map_info = dict(frame=None, resolution=None, origin=None)
             self.poses, self.pose_list, self.areas, self.markers, self.ignored = {}, [], {}, {}, set()
+            self.deleted, self.replaced = {}, self.replaced + 1
             self._changed()
             return copy
 
@@ -175,7 +197,10 @@ class AnnotationStore:
                                      yaw=math.atan2(math.sin(p.yaw + turn), math.cos(p.yaw + turn)))
                           for i, p in self.poses.items()}
             self.areas = {i: replace(a, points=[list(at(*q)) for q in a.points]) for i, a in self.areas.items()}
-            self.markers = {i: replace(m, x=at(m.x, m.y)[0], y=at(m.x, m.y)[1]) for i, m in self.markers.items()}
+            for markers in (self.markers, self.deleted):
+                markers.update({i: replace(m, x=at(m.x, m.y)[0], y=at(m.x, m.y)[1],
+                                           outline=[list(at(*q)) for q in m.outline]) for i, m in markers.items()})
+            self.replaced += 1
             self._changed()
 
     def add_pose(self, x, y, yaw):
@@ -264,11 +289,12 @@ class AnnotationStore:
             if marker is not None:
                 if marker.source != MANUAL:
                     self.ignored.add((marker.source, marker.key))
+                    self.deleted[marker.source, marker.key] = marker
                 self._changed()
 
     def set_detections(self, source, items):
-        """All that the detector `source` sees: [{"id", "kind", "x", "y", "label"}], label may be left out. Replaces
-        what it sent before. An item with the same id stays the same marker."""
+        """All that the detector `source` sees: [{"id", "kind", "x", "y", "label", "outline", "height", "size"}], all
+        after y may be left out (outline: [[x, y], ...], size: [long, narrow side], in m). Replaces what it sent before. An item with the same id stays the same marker."""
         try:
             source = str(source).strip()
             if not source or source == MANUAL:
@@ -278,23 +304,27 @@ class AnnotationStore:
                 kind, x, y = item['kind'], float(item['x']), float(item['y'])
                 if kind not in (CONTAINER, OBJECT) or not (math.isfinite(x) and math.isfinite(y)):
                     raise ValueError(f'not a container or object at a place: {item}')
-                found[str(item['id'])] = (kind, x, y, str(item.get('label', ''))[:60])
+                outline = [[float(a), float(b)] for a, b in item.get('outline', [])]
+                height, size = float(item.get('height', 0.0)), [float(s) for s in item.get('size', [])]
+                if not all(math.isfinite(v) for v in [height, *size, *(v for p in outline for v in p)]):
+                    raise ValueError(f'not a shape: {item}')
+                found[str(item['id'])] = Marker(0, kind, x, y, str(item.get('label', ''))[:60], source, str(item['id']),
+                                                outline if len(outline) > 2 else [], height, size)
         except (KeyError, TypeError, ValueError, AttributeError) as e:
             raise Refused(f'Detections not taken: {e!r}')
         with self.lock:
             before = {m.key: m for m in self.markers.values() if m.source == source}
             markers = {i: m for i, m in self.markers.items() if m.source != source}
             next_id = self.next_id
-            for key, (kind, x, y, label) in found.items():
+            self.deleted = {i: m for i, m in self.deleted.items() if i[0] != source or i[1] in found}
+            for key, new in found.items():
                 if (source, key) in self.ignored:
                     continue
                 old = before.get(key)
                 if old is None:
-                    marker, next_id = Marker(next_id, kind, x, y, label, source, key), next_id + 1
+                    marker, next_id = replace(new, id=next_id), next_id + 1
                 else:
-                    if math.hypot(x - old.x, y - old.y) < MOVED:
-                        x, y = old.x, old.y
-                    marker = replace(old, kind=kind, x=x, y=y, label=label)
+                    marker = replace(new, id=old.id) if new.differs(old) else old
                 markers[marker.id] = marker
             if markers != self.markers:
                 self.markers, self.next_id = markers, next_id
@@ -312,7 +342,19 @@ class AnnotationStore:
             raise Refused(f'Detections of "{source}" not taken: the mapping has ended, the map shown is an old one')
         if sent_in != frame:
             raise Refused(f'Detections of "{source}" not taken: they are in the frame "{sent_in}", shown is "{frame}"')
-        self.set_detections(source, items)
+        with self.lock:
+            others = self.poses or self.areas or any(m.source != source for m in self.markers.values())
+            drawn_in = self.map_info['frame']
+            if others and drawn_in not in (None, frame):
+                raise Refused(f'Detections of "{source}" not taken: what is drawn belongs to the frame "{drawn_in}"')
+            before = self.map_info
+            if drawn_in != frame:
+                self.map_info = dict(frame=frame, resolution=None, origin=None)
+            try:
+                self.set_detections(source, items)
+            except Refused:
+                self.map_info = before
+                raise
 
     def save_as(self, name):
         """Saves under a new name and goes on there. Never overwrites a file."""
@@ -339,8 +381,10 @@ class AnnotationStore:
             poses = {p['id']: Pose(**p) for p in data['poses']}
             pose_list = [i for i in data['pose_list'] if i in poses]
             areas = {a['id']: Area(**a) for a in data['areas']}
-            markers = {m['id']: Marker(**m) for m in data['markers']}
+            shapes = data.get('shapes', {})
+            markers = {m['id']: Marker(**m, **shapes.get(str(m['id']), {})) for m in data['markers']}
             ignored = {tuple(i) for i in data.get('ignored', [])}
+            deleted = {(m['source'], m['key']): Marker(**m) for m in data.get('deleted', [])}
             info = data['map']
             next_id = max([data['next_id']] + [i + 1 for i in [*poses, *areas, *markers]])
         except FileNotFoundError:
@@ -350,6 +394,7 @@ class AnnotationStore:
         with self.lock:
             self.name, self.poses, self.pose_list, self.next_id = name, poses, pose_list, next_id
             self.map_info, self.areas, self.markers, self.ignored = info, areas, markers, ignored
+            self.deleted, self.replaced = deleted, self.replaced + 1
             self.warning = ('These positions were drawn without a map: they do not fit any more if the robot was '
                             'restarted since then.' if info.get('frame') == 'odom' else '')
             self.revision += 1
@@ -380,7 +425,11 @@ class AnnotationStore:
         os.replace(part, self.path(self.name))          # never a half written file
 
     def _data(self):
+        # The shapes stand beside the markers: a panel from before they existed can still read the file
+        markers = [asdict(m) for m in self.markers.values()]
+        shapes = {str(m['id']): {k: m[k] for k in SHAPE} for m in markers if m['outline']}
+        markers = [{k: v for k, v in m.items() if k not in SHAPE} for m in markers]
         return dict(version=VERSION, name=self.name, map=self.map_info, next_id=self.next_id,
                     poses=[asdict(p) for p in self.poses.values()], pose_list=self.pose_list,
-                    areas=[asdict(a) for a in self.areas.values()], markers=[asdict(m) for m in self.markers.values()],
-                    ignored=sorted(self.ignored))
+                    areas=[asdict(a) for a in self.areas.values()], markers=markers, shapes=shapes,
+                    ignored=sorted(self.ignored), deleted=[asdict(m) for m in self.deleted.values()])

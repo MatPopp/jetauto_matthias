@@ -46,6 +46,9 @@ from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
+from jetauto_panel.search.search_control import SearchControl
+from jetauto_panel.search.search_link import SearchLink
+from jetauto_panel.search.search_widget import SearchWidget
 from jetauto_panel.panels.camera_stream import robot_host, stream_url
 from jetauto_panel.panels.slide_view import SlideView
 from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS
@@ -191,7 +194,11 @@ class RobotApp:
         memory = MapMemory(files.maps)
         if memory.load() is None:            # else they come back with the last map
             self.annotations.warn_restarted()
-        self.map_source.detections = self.annotations.apply_message
+        # "Search" (feature_definitions/search_mode.md): notes objects and containers in the map while somebody drives
+        self.search = SearchControl(self.annotations)
+        self.search_link = SearchLink(self.search)
+        self.executor.add_node(self.search_link)
+        self.map_source.detections = self.search.take
         self.mapping = Mapping(self.map_source, files, take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
                                before=self.before_mapping, after=self.after_mapping,
                                annotations=self.annotations, memory=memory, slam=SlamClient(), find=self.find_in_map)
@@ -230,7 +237,12 @@ class RobotApp:
     def before_mapping(self):
         if self.mapping.mode == '3D':        # a 2D mapping runs all the time, gripping has to work then
             self.stop_grip_suggestions()
+            self.search.stop(self.why_no_search())
         self.nav_services.start(lidar_map=self.mapping.mode == '2D')
+
+    def why_no_search(self):
+        in_3d = self.mapping.mode == '3D' and self.mapping.state != IDLE
+        return 'Not during a 3D mapping: it needs the computer\'s power' if in_3d else ''
 
     def after_mapping(self):
         self.nav_driver.stop('the mapping has ended')
@@ -273,11 +285,13 @@ class RobotApp:
 
         cameras = pn.Column(keyboard.sensitivity, self.joints_widget.panel(), self.grip_widget.panel())
         maps = pn.Column(MappingWidget(self.mapping, width=SIDE_WIDTH - 30).start_updates().panel(), editor.side, visible=False)
-        editor.side.visible = False
+        search = SearchWidget(self.search, self.why_no_search, width=SIDE_WIDTH - 30).start_updates().panel()
+        maps.insert(1, search)
+        editor.side.visible = search.visible = False
 
         def choose(event):
             cameras.visible, maps.visible = event.new < 2, event.new >= 2
-            editor.side.visible = event.new == 2
+            editor.side.visible = search.visible = event.new == 2
         slides.param.watch(choose, 'selected')
         slides.side = [self.drive_widget.panel(), cameras, maps]
 
@@ -297,6 +311,7 @@ class RobotApp:
         self.board_watch.stop()
         self.keyboard.stop('the panel ends')
         self.nav_driver.close()
+        self.search.stop()                   # needs a moment, close() below waits for it
         # Let the drive loop send its final zero command while the node still exists
         self.drive_widget._stop_event.set()
         self.drive_widget.periodic_thread.join(timeout=1.0)
@@ -308,12 +323,14 @@ class RobotApp:
         self.nav_services.stop()
         self.app.stop()
         self.stop_grip_suggestions()
+        self.search.close()
         self.planner.close()
         self.arm_node.destroy_node()
         self.drive_node.destroy_node()
         self.depth_node.destroy_node()
         self.map_source.destroy_node()
         self.nav_client.destroy_node()
+        self.search_link.destroy_node()
         rclpy.try_shutdown()
 
 

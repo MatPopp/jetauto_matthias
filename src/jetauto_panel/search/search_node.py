@@ -2,15 +2,18 @@
 # encoding: utf-8
 """Search mode: while somebody drives, finds objects and containers and sends them to the 2D map. It moves nothing.
 
-    source ~/.zshrc && PYTHONPATH=src /usr/bin/python3 -m jetauto_panel.search.search_node [--on]
+    source ~/.zshrc && PYTHONPATH=src:$PYTHONPATH /usr/bin/python3 -m jetauto_panel.search.search_node [--on]
 
-A process of its own, with the system Python: torch is there, not in the panel's .venv. Services:
+The panel starts it (search_control.py) and sends what is in the map on /search/known: the search goes on with that, and
+its answers carry the token of that message. /search/state says what it is doing. --parent PID: ends when that process
+is gone. A process of its own, with the system Python: torch is there, not in the panel's .venv. Services:
     /search/run (std_srvs/SetBool)       on or off. Off, it needs no GPU time; what was found stays
     /search/clear (std_srvs/Trigger)     forgets everything
 Sends /jetauto_panel/map_objects (see navigation/annotations.py) after every image, each time all that is known.
 """
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -33,12 +36,14 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from jetauto_panel.search.floor import NoFloor, View
 from jetauto_panel.search.memory import Memory
+from jetauto_panel.search.search_link import KEPT, KNOWN_TOPIC, STATE_TOPIC
 
 MAP, ODOM, BASE = 'map', 'odom', 'base_footprint'        # as in navigation/map_source.py
 OBJECTS_TOPIC = '/jetauto_panel/map_objects'
 SOURCE = 'search'
 PERIOD = 1.0                 # s from image to image
 SAME_TIME = 0.05             # s between color and depth image
+TOLD = 1.0                   # s, a shorter wait is not worth telling
 FASTEST, TURNING = 0.3, 0.35  # m/s, rad/s: faster than this, image and position do not fit well enough
 ARM_STILL, ARM_STEP = 0.5, 5  # s without the arm moving more than this many servo steps
 MAX_AGE = 2.0                # s, an older transform does not count: its sender has ended
@@ -50,8 +55,10 @@ def seconds(stamp):
 
 
 class SearchNode(Node):
-    def __init__(self, on=False):
+    def __init__(self, on=False, parent=None):
         super().__init__('search')
+        self.failed = False
+        self.known = {}                      # the last message of the panel
         self.on, self.closing = on, False
         self.wake = threading.Condition()
         self.memory, self.memory_lock = Memory(), threading.Lock()
@@ -59,7 +66,7 @@ class SearchNode(Node):
         self.K, self.speed = None, (0.0, 0.0)
         self.recent = {'rgb': deque(maxlen=4), 'depth': deque(maxlen=4)}
         self.servos = deque(maxlen=60)       # (time.monotonic(), servos 1 - 5)
-        self.waits_for = None                # logged once
+        self.waits_for, self.waiting_since = None, None         # told once
         self.tf = Buffer(cache_time=Duration(seconds=10.0))
         self.listener = TransformListener(self.tf, self, spin_thread=False)
         self.create_subscription(CameraInfo, '/depth_cam/rgb0/camera_info', self.on_info, NEWEST)
@@ -67,6 +74,10 @@ class SearchNode(Node):
         self.create_subscription(Image, '/depth_cam/depth0/image_raw', lambda m: self.on_image('depth', m), NEWEST)
         self.create_subscription(ServoStateList, '/controller_manager/servo_states', self.on_servos, NEWEST)
         self.create_subscription(Odometry, '/odom', self.on_odom, NEWEST)
+        self.create_subscription(String, KNOWN_TOPIC, self.on_known, KEPT)
+        self.state = self.create_publisher(String, STATE_TOPIC, KEPT)
+        if parent is not None:
+            self.create_timer(2.0, lambda: os.getppid() == parent or rclpy.try_shutdown())
         self.found = self.create_publisher(String, OBJECTS_TOPIC, 10)
         self.create_service(SetBool, '/search/run', self.on_run)
         self.create_service(Trigger, '/search/clear', self.on_clear)
@@ -88,6 +99,13 @@ class SearchNode(Node):
     def on_odom(self, msg):
         t = msg.twist.twist
         self.speed = math.hypot(t.linear.x, t.linear.y), abs(t.angular.z)
+
+    def on_known(self, msg):
+        known = json.loads(msg.data)
+        with self.memory_lock:
+            self.known, self.frame = known, known['frame']
+            self.memory.load(known['objects'], known['next_id'])
+        self.get_logger().info(f'{len(known["objects"])} things known in the map')
 
     def on_run(self, request, response):
         with self.wake:
@@ -121,12 +139,13 @@ class SearchNode(Node):
             return 'the arm to stand still'
         return None
 
-    def newest_pair(self):
+    def pairs(self):
+        """Color and depth images of the same time, the newest first."""
         for depth in reversed(list(self.recent['depth'])):
             for rgb in reversed(list(self.recent['rgb'])):
                 if abs(seconds(rgb.header.stamp) - seconds(depth.header.stamp)) < SAME_TIME:
-                    return rgb, depth
-        return None
+                    yield rgb, depth
+                    break
 
     def pose(self, stamp):
         """(frame, (x, y, yaw)) of the robot when the image was taken, None if unknown."""
@@ -150,17 +169,25 @@ class SearchNode(Node):
 
     def look(self, detector):
         """One image: True if it was used."""
-        waits_for = self.why_not()
-        pair = None if waits_for else self.newest_pair()
-        if waits_for is None and pair is None:
+        known = self.known
+        waits_for = 'the map' if known.get('wait') else self.why_not()
+        where = None
+        if waits_for is None:
             waits_for = 'images'
-        where = None if waits_for else self.pose(pair[0].header.stamp)
-        if waits_for is None and where is None:
-            waits_for = 'the position of the robot'
-        if waits_for != self.waits_for:
+            for pair in self.pairs():                      # the position for the newest one may not be here yet
+                waits_for = 'the position of the robot'
+                where = self.pose(pair[0].header.stamp)
+                if where is not None:
+                    waits_for = None
+                    break
+        if waits_for is None and known.get('frame') not in (None, where[0]):
+            waits_for = 'the mapping: what is drawn belongs to its map'
+        now = time.monotonic()
+        if waits_for is None or self.waiting_since is None:
+            self.waiting_since = None if waits_for is None else now
+        if waits_for != self.waits_for and (waits_for is None or now - self.waiting_since > TOLD):
             self.waits_for = waits_for
-            if waits_for:
-                self.get_logger().info(f'waiting for {waits_for}')
+            self.tell(f'waiting for {waits_for}' if waits_for else 'searching')
         if waits_for:
             return False
         pulses = self.servos[-1][1]
@@ -177,6 +204,8 @@ class SearchNode(Node):
         finds = detector.finds(rgb, view)
         frame, pose = where
         with self.memory_lock:
+            if self.known is not known:                    # the map was replaced meanwhile
+                return True
             if frame != self.frame:
                 self.frame = frame
                 self.memory.clear()                        # the old positions mean nothing in the new frame
@@ -185,13 +214,18 @@ class SearchNode(Node):
         self.get_logger().debug(f'{(time.perf_counter() - started) * 1e3:.0f} ms, {len(self.memory.noted())} noted')
         return True
 
+    def tell(self, text):
+        self.state.publish(String(data=text))
+        self.get_logger().info(text)
+
     def send(self):
         if self.frame is None:
             return
         objects = [{'id': e.id, 'kind': e.kind, 'x': round(float(e.center[0]), 3), 'y': round(float(e.center[1]), 3),
                     'label': '', 'outline': np.round(e.outline, 3).tolist(), 'height': round(e.height, 3),
                     'size': [round(float(s), 3) for s in e.size]} for e in self.memory.noted()]
-        self.found.publish(String(data=json.dumps({'source': SOURCE, 'frame': self.frame, 'objects': objects})))
+        self.found.publish(String(data=json.dumps({'source': SOURCE, 'frame': self.frame, 'objects': objects,
+                                                'token': self.known.get('token')})))
 
     def run(self):
         """Loads the network when it is first switched on, then takes one image per PERIOD."""
@@ -202,13 +236,23 @@ class SearchNode(Node):
             if self.closing:
                 return
             if detector is None:
-                from jetauto_panel.search.detector import Detector
-                detector = Detector()
-                self.get_logger().info('searching')
+                self.tell('loading the network ...')
+                try:
+                    from jetauto_panel.search.detector import Detector
+                    detector = Detector()
+                except Exception as e:
+                    self.get_logger().error(f'The network cannot be loaded: {e!r}')
+                    self.failed = True
+                    rclpy.try_shutdown()
+                    return
+                self.tell('searching')
             started = time.monotonic()
             try:
                 used = self.look(detector)
-            except Exception as e:                         # one bad image must not end the search
+            except Exception as e:
+                if not rclpy.ok():
+                    return
+                # One bad image must not end the search
                 self.get_logger().error(f'Image not used: {e!r}', throttle_duration_sec=5.0)
                 used = True
             time.sleep(max(0.05, PERIOD - (time.monotonic() - started)) if used else 0.1)
@@ -221,7 +265,8 @@ class SearchNode(Node):
 
 def main():
     rclpy.init()
-    node = SearchNode(on='--on' in sys.argv)
+    parent = int(sys.argv[sys.argv.index('--parent') + 1]) if '--parent' in sys.argv else None
+    node = SearchNode(on='--on' in sys.argv, parent=parent)
     worker = threading.Thread(target=node.run, daemon=True)
     worker.start()
     try:
@@ -238,7 +283,8 @@ def main():
         worker.join(timeout=3.0)
         node.destroy_node()
         rclpy.try_shutdown()
+    return 1 if node.failed else 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

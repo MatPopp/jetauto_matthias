@@ -93,6 +93,17 @@ class Editor(unittest.TestCase):
         self.editor.handle('delete', box.id)
         self.assertEqual(list(self.store.markers), [thing.id])
 
+    def test_outline_of_a_find(self):
+        self.store.set_detections('search', [
+            dict(id=1, kind='container', x=1.0, y=1.0, height=0.12, size=[0.8, 0.6],
+                 outline=[[0.6, 0.7], [1.4, 0.7], [1.4, 1.3], [0.6, 1.3]]), dict(id=2, kind='object', x=3, y=3)])
+        self.editor.update()
+        self.assertEqual(self.editor.markers.data['xs'], [[0.6, 1.4, 1.4, 0.6], []])
+        self.assertLess(*self.editor.markers.data['size'])            # the outline shows how large it is
+        self.editor.tap(1.35, 1.25)                                   # far from the middle, but inside
+        self.assertEqual(self.editor.selected, min(self.store.markers))
+        self.assertIn('80 x 60 cm, 12 cm high', self.editor.title.object)
+
     def test_tap(self):
         pose = self.store.add_pose(1, 1, math.pi / 2)
         self.editor.tap(1.02, 1.3)                     # on the arrow, above its start

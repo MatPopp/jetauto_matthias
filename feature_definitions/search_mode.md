@@ -1,6 +1,6 @@
 # Search mode
 
-State: in progress. Steps 0 to 2 are accepted, of step 3 the search process, without the panel's side.
+State: implemented, all steps accepted.
 
 ## Goal and use case
 
@@ -52,16 +52,25 @@ What is cut off at the edge of the image confirms an entry, but does not make a 
 
 ### Step 3: Into the panel
 
-- [ ] accepted
+- [x] accepted
 
-What: a switch "Search" beside the 2D map; outlines in the map.
+What: a switch "Search" beside the 2D map with the number of finds, and the outlines of the things in the map and its preview.
+A click on a thing shows its size and height.
 
-- [x] built: the search process `search/search_node.py`. Its finds already appear in the map as points.
-- [ ] open: switch, outlines and clearing with a new mapping, in `app.py`, `navigation/annotations.py`, `map_editor.py`.
+- The switch starts and ends the search process `search/search_node.py` (log: `/tmp/jetauto_search.log`). Off, it needs no
+  computing power. It is off when the panel starts and during a 3D mapping.
+- The drawings in the map are the master copy: the search goes on with the things in it after off and on, a restart of the
+  panel, "Open" and "Redraw map" (`search/search_control.py`). "New map" starts without any.
+- A thing deleted by hand stays deleted until it has been taken away.
+- Without mapping the places drift while the robot drives, the panel says so.
 
-Without the switch, in a terminal (Ctrl+C ends it, it moves nothing):
+Load, measured on 2026-12-28 with the panel and 2D mapping running (search off / on, 10 to 15 s each, not while driving
+on purpose): processor 53 % / 68 % of all 8 cores, graphics unit 39 to 42 % / 45 %. The search process itself takes about
+1.9 cores and 1.5 GB of memory.
 
-    cd ~/jetauto_search_mode && source ~/.zshrc && PYTHONPATH=src:$PYTHONPATH /usr/bin/python3 -m jetauto_panel.search.search_node --on
+To try it, with the panel of `~/jetauto_matthias` ended:
+
+    cd ~/jetauto_search_mode && source ~/.zshrc && PYTHONPATH=src:$PYTHONPATH ~/jetauto_matthias/.venv/bin/python -m jetauto_panel
 
 You check: start mapping, switch on "Search", drive around. Every thing appears once, at most 10 cm off. A second round
 adds no duplicates. A thing taken away disappears when you look there again, a marker placed by hand stays.

@@ -19,6 +19,7 @@ SELECT, ADD_POSE, RECTANGLE, FREE_HAND = 'Select', 'Add pose', 'Rectangle', 'Fre
 MODES = {SELECT: 'select', ADD_POSE: 'pose', RECTANGLE: 'rect', FREE_HAND: 'free'}      # as the browser knows them
 AREA, AREA_CHOSEN = '#7b3fb0', '#ff8c00'
 # kind of a marker -> shape, size in pixels, colour
+DOT = 5                        # pixels, the middle of a marker whose outline is drawn: visible from afar, too
 MARKERS = {CONTAINER: ('square', 16, '#a0622d'), OBJECT: ('circle', 11, '#d6248c')}
 LENGTH = 0.35                  # m, of an arrow
 # Outline of the arrow: the pose is at (0, 0), it looks along +x
@@ -42,23 +43,28 @@ for (let i = 0; i < d.id.length; i++) {
     const dist = Math.hypot(dx - along * ux, dy - along * uy)
     if (dist <= best) { best = dist; hit = d.id[i] }
 }
+const inside = (xs, ys) => {
+    let result = false
+    for (let j = 0, k = xs.length - 1; j < xs.length; k = j++) {
+        if ((ys[j] > cb_obj.y) !== (ys[k] > cb_obj.y)
+            && cb_obj.x < xs[j] + (cb_obj.y - ys[j]) / (ys[k] - ys[j]) * (xs[k] - xs[j])) result = !result
+    }
+    return result
+}
 // inside an area: the smallest one, so that an area inside another one can be chosen
 const a = areas.data
 let area = -1, smallest = Infinity
 for (let i = 0; i < a.id.length; i++) {
-    const xs = a.xs[i], ys = a.ys[i]
-    let inside = false
-    for (let j = 0, k = xs.length - 1; j < xs.length; k = j++) {
-        if ((ys[j] > cb_obj.y) !== (ys[k] > cb_obj.y)
-            && cb_obj.x < xs[j] + (cb_obj.y - ys[j]) / (ys[k] - ys[j]) * (xs[k] - xs[j])) inside = !inside
-    }
-    if (inside && a.size[i] < smallest) { smallest = a.size[i]; area = a.id[i] }
+    if (inside(a.xs[i], a.ys[i]) && a.size[i] < smallest) { smallest = a.size[i]; area = a.id[i] }
 }
 const m = markers.data
 let marker = -1, closest = tol
 for (let i = 0; i < m.id.length; i++) {
     const dist = Math.hypot(cb_obj.x - m.x[i], cb_obj.y - m.y[i])
     if (dist <= closest) { closest = dist; marker = m.id[i] }
+}
+for (let i = 0; i < m.id.length && marker < 0; i++) {
+    if (inside(m.xs[i], m.ys[i])) marker = m.id[i]
 }
 near.data.id[0] = hit
 near.data.marker[0] = marker
@@ -191,11 +197,14 @@ class MapDrawings:
         self.store, self.shown_revision = store, None
         self.marker_scale = 0.5 if small else 1.0
         self.areas = ColumnDataSource(dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[]))
-        self.markers = ColumnDataSource(dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[]))
+        self.markers = ColumnDataSource(dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[],
+                                             xs=[], ys=[]))
         self.poses = ColumnDataSource(dict(id=[], x=[], y=[], yaw=[], xs=[], ys=[], color=[], label=[]))
         # underlay: above the map, below the lidar points, the robot, the markers and the arrows
         plot.patches('xs', 'ys', source=self.areas, fill_color=AREA, fill_alpha=0.15, line_color='color',
                      line_width='width', level='underlay')
+        plot.patches('xs', 'ys', source=self.markers, fill_color='color', fill_alpha=0.35, line_color='line',
+                     line_width='width')
         plot.scatter('x', 'y', source=self.markers, marker='shape', size='size', fill_color='color', line_color='line',
                      line_width='width')
         plot.patches('xs', 'ys', source=self.poses, fill_color='color', fill_alpha=0.85, line_color='#104020')
@@ -233,13 +242,15 @@ class MapDrawings:
                 data[key].append(value)
         self.areas.data = data
 
-        data = dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[])
+        data = dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[], xs=[], ys=[])
         for marker in markers.values():
             shape, size, color = MARKERS[marker.kind]
+            size = DOT / self.marker_scale if marker.outline else size
             chosen = marker.id == selected
             for key, value in (('id', marker.id), ('x', marker.x), ('y', marker.y), ('label', marker.label),
                                ('shape', shape), ('size', size * self.marker_scale), ('color', color),
-                               ('line', AREA_CHOSEN if chosen else '#222222'), ('width', 3 if chosen else 1)):
+                               ('line', AREA_CHOSEN if chosen else '#222222'), ('width', 3 if chosen else 1),
+                               ('xs', [p[0] for p in marker.outline]), ('ys', [p[1] for p in marker.outline])):
                 data[key].append(value)
         self.markers.data = data
 
@@ -490,6 +501,8 @@ class MapEditor:
             close = [(math.hypot(x - m.x, y - m.y), m.id) for m in list(self.store.markers.values())]
             self.selected = min(((d, i) for d, i in close if d <= tol), default=(0, None))[1]
         if self.selected is None:
+            self.selected = next((m.id for m in list(self.store.markers.values()) if m.contains(x, y)), None)
+        if self.selected is None:
             around = [a for a in list(self.store.areas.values()) if a.contains(x, y)]
             self.selected = min(around, key=lambda a: a.size()).id if around else None
         self.update()
@@ -554,6 +567,9 @@ class MapEditor:
             by = 'placed by hand' if marker.source == MANUAL else f'detector "{marker.source}"'
             self.title.object = (f'{marker.label or marker.kind.capitalize()}: {marker.kind} at x {marker.x:.2f} m, '
                                  f'y {marker.y:.2f} m, {by}')
+            if len(marker.size) == 2:
+                self.title.object += (f'\n{marker.size[0] * 100:.0f} x {marker.size[1] * 100:.0f} cm, '
+                                      f'{marker.height * 100:.0f} cm high')
         else:
             self.title.object = 'Nothing selected'
         self.rename_row.visible = area is not None

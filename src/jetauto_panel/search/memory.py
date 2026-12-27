@@ -29,6 +29,7 @@ HIDDEN = 60.0                # mm, something is this much in front of the place
 FLOOR = 15.0                 # mm above the floor: still floor
 SIDES = 8                    # directions from which a container is looked at, the best view of each counts
 SAMPLES = 25
+KNOWN = 'known'              # in place of a direction: from an earlier search
 SHIFT, TURN = 0.25, math.radians(6)          # m, rad: the pose is corrected by this much at most
 FITS = 0.045                 # m, after the correction things are this near to their place
 
@@ -90,6 +91,8 @@ class Entry:
         old = self.views.get(direction)
         if old is None or s.distance < 1.2 * old.distance:
             self.views[direction] = s
+        if len(self.views) > 3:
+            self.views.pop(KNOWN, None)              # seen well enough again
         # Near sightings are more exact
         weights = np.array([1 / max(0.3, r.distance) ** 2 for r in self.recent])
         self.height = float(np.median([r.height for r in self.recent]))
@@ -117,6 +120,15 @@ class Entry:
 class Memory:
     def __init__(self):
         self.entries, self.next_id = [], 1
+
+    def load(self, objects, next_id=1):
+        """Goes on with what is known: objects as search_node.py sends them. New entries get ids from next_id on."""
+        self.entries, self.next_id = [], max([next_id] + [int(o['id']) + 1 for o in objects])
+        for o in objects:
+            s = Sighting(o['kind'], np.array([o['x'], o['y']], float), np.array(o['outline'], float), tuple(o['size']),
+                         o['height'], 1.0, 0.0, True)
+            self.entries.append(Entry(int(o['id']), s.kind, s.center, s.outline, s.size, s.height, seen=SEEN,
+                                      views={KNOWN: s}, recent=[s]))
 
     def clear(self):
         """A new map: the old positions mean nothing in it."""

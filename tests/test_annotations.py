@@ -115,6 +115,37 @@ class Store(unittest.TestCase):
         again.set_detections('cam', [])
         self.assertEqual(list(again.markers), [hand.id])
 
+    def test_shapes_of_detections(self):
+        square = [[0, 0], [0.1, 0], [0.1, 0.1], [0, 0.1]]
+        item = dict(id=1, kind='container', x=0.05, y=0.05, outline=square, height=0.08, size=[0.1, 0.1])
+        self.store.set_detections('search', [item, dict(item, id=2, x=1.0)])
+        first, second = self.store.markers.values()
+        self.assertTrue(first.contains(0.09, 0.09) and not first.contains(0.11, 0.09))
+        revision = self.store.revision
+        self.store.set_detections('search', [dict(item, size=[0.105, 0.1], height=0.085), dict(item, id=2, x=1.0)])
+        self.assertEqual(self.store.revision, revision)                    # trembles only
+        self.store.delete_marker(second.id)
+        old_panel = json.loads(self.store.path('current').read_text())['markers']
+        self.assertEqual(set(old_panel[0]), {'id', 'kind', 'x', 'y', 'label', 'source', 'key'})
+        again = AnnotationStore(self.folder)
+        self.assertEqual(again.markers, {first.id: first})
+        self.assertEqual([m.key for m in again.deleted.values()], ['2'])
+        again.move([[0, -1, 0, 5], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+        for point, expected in zip(again.markers[first.id].outline, [[5, 0], [5, 0.1], [4.9, 0.1], [4.9, 0]]):
+            self.assertAlmostEqual(point[0], expected[0])
+            self.assertAlmostEqual(point[1], expected[1])
+        with self.assertRaises(Refused):
+            again.set_detections('search', [dict(item, outline=[[0, float('nan')], [0, 1], [1, 1]])])
+
+    def test_detections_do_not_mix_frames(self):
+        text = '{"source": "search", "frame": "%s", "objects": [{"id": 1, "kind": "object", "x": 1, "y": 2}]}'
+        self.store.apply_message(text % 'odom', 'odom')
+        self.store.apply_message(text % 'map', 'map')              # nothing else is drawn: all are replaced
+        self.assertEqual(self.store.map_info['frame'], 'map')
+        self.store.add_marker('object', 0, 0)
+        with self.assertRaises(Refused):
+            self.store.apply_message(text % 'odom', 'odom')
+
     def test_bad_detections(self):
         ok = '{"source": "cam", "frame": "map", "objects": [{"id": 1, "kind": "object", "x": 1, "y": 2}]}'
         self.store.apply_message(ok, 'map')
