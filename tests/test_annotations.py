@@ -110,6 +110,22 @@ class Store(unittest.TestCase):
                 self.store.apply_message(text, frame)
         self.assertEqual(self.store.markers, before)
 
+    def test_new_mapping(self):
+        store = AnnotationStore(self.folder, self.folder / 'copies')
+        self.assertIsNone(store.new_mapping())
+        store.set_detections('cam', [dict(id=1, kind='object', x=0, y=0)])
+        self.assertFalse(store.unsaved)                        # it will be seen again
+        store.add_pose(1, 2, 0)
+        self.assertTrue(store.unsaved)
+        copy = store.new_mapping()
+        self.assertEqual(len(json.loads(copy.read_text())['poses']), 1)
+        self.assertEqual((store.poses, store.markers), ({}, {}))
+        store.add_pose(3, 4, 0)
+        store.save_as('room')
+        self.assertIsNone(store.new_mapping())                 # it is saved already
+        self.assertEqual((store.name, store.poses), ('current', {}))
+        self.assertEqual(len(json.loads(store.path('room').read_text())['poses']), 1)
+
     def test_broken_files(self):
         self.store.path('bad').write_text('{"version": 1')
         pose = self.store.add_pose(1, 1, 0)

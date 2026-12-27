@@ -10,6 +10,7 @@ import math
 import os
 import re
 import threading
+import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -23,6 +24,9 @@ MOVED = 0.03                   # m, a detection that moves less than this stays 
 MIN_SIDE = 0.1                 # m, a smaller rectangle was not meant
 MIN_AREA = 0.02                # m2, the same for a free-hand outline
 THINNED = 0.03                 # m, a free-hand outline may move by this much when points are left out
+NOT_WRITTEN = 'The annotations are not saved'
+RESTARTED = ('These positions are from before the panel was restarted: they only fit again once their map can be '
+             'opened again.')
 
 
 @dataclass(frozen=True)
@@ -86,9 +90,11 @@ def thin(points, tolerance=THINNED):
 
 
 class AnnotationStore:
-    def __init__(self, folder=None):
-        """folder: where the files are, None = only in memory. Goes on with the unsaved work that is there."""
+    def __init__(self, folder=None, backups=None):
+        """folder: where the files are, None = only in memory. Goes on with the unsaved work that is there.
+        backups: where new_mapping() puts its copies, else beside the files."""
         self.folder = None if folder is None else Path(folder)
+        self.backups = self.folder if backups is None else Path(backups)
         self.lock = threading.RLock()
         self.revision = 0
         self.name, self.warning = CURRENT, ''
@@ -112,6 +118,41 @@ class AnnotationStore:
         """The map that is shown. Written with the next change."""
         with self.lock:
             self.map_info = dict(frame=frame, resolution=resolution, origin=origin)
+
+    @property
+    def unsaved(self):
+        """True if something was drawn or placed by hand that is not saved under a name."""
+        with self.lock:
+            return self.name == CURRENT and bool(self.poses or self.areas
+                                                 or any(m.source == MANUAL for m in self.markers.values()))
+
+    def warn_restarted(self):
+        """The panel has started: nothing that was drawn before fits its map any more."""
+        with self.lock:
+            if self.poses or self.areas or self.markers:
+                self.warning = self.warning or RESTARTED
+
+    def new_mapping(self):
+        """Starts empty, the positions of another mapping mean nothing. Unsaved work is copied first; returns the copy
+        or None. Raises Refused if that fails, then nothing changes."""
+        with self.lock:
+            copy = None
+            if self.folder is not None and self.unsaved:
+                stamp = time.strftime('%Y-%m-%d_%H-%M-%S')
+                copy, n = self.backups / f'annotations_{stamp}.json', 1
+                while copy.exists():
+                    n += 1
+                    copy = self.backups / f'annotations_{stamp}_{n}.json'
+                try:
+                    self.backups.mkdir(parents=True, exist_ok=True)
+                    copy.write_text(json.dumps(self._data(), indent=1))
+                except OSError as e:
+                    raise Refused(f'The drawings in the map could not be copied ({e})')
+            self.name, self.warning = CURRENT, ''
+            self.map_info = dict(frame=None, resolution=None, origin=None)
+            self.poses, self.pose_list, self.areas, self.markers, self.ignored = {}, [], {}, {}, set()
+            self._changed()
+            return copy
 
     def add_pose(self, x, y, yaw):
         with self.lock:
@@ -243,6 +284,8 @@ class AnnotationStore:
             source, sent_in, items = data['source'], data['frame'], data['objects']
         except (ValueError, KeyError, TypeError) as e:
             raise Refused(f'Detections not taken: {e!r}')
+        if frame is None:
+            raise Refused(f'Detections of "{source}" not taken: the mapping has ended, the map shown is an old one')
         if sent_in != frame:
             raise Refused(f'Detections of "{source}" not taken: they are in the frame "{sent_in}", shown is "{frame}"')
         self.set_detections(source, items)
@@ -301,16 +344,19 @@ class AnnotationStore:
         if self.folder is not None:
             try:
                 self._write()
-                self.warning = ''
+                if self.warning.startswith(NOT_WRITTEN):
+                    self.warning = ''
             except OSError as e:
-                self.warning = f'The annotations are not saved: {e}'
+                self.warning = f'{NOT_WRITTEN}: {e}'
 
     def _write(self):
         self.folder.mkdir(parents=True, exist_ok=True)
-        data = dict(version=VERSION, name=self.name, map=self.map_info, next_id=self.next_id,
+        part = self.path(self.name).with_suffix('.part')
+        part.write_text(json.dumps(self._data(), indent=1))
+        os.replace(part, self.path(self.name))          # never a half written file
+
+    def _data(self):
+        return dict(version=VERSION, name=self.name, map=self.map_info, next_id=self.next_id,
                     poses=[asdict(p) for p in self.poses.values()], pose_list=self.pose_list,
                     areas=[asdict(a) for a in self.areas.values()], markers=[asdict(m) for m in self.markers.values()],
                     ignored=sorted(self.ignored))
-        part = self.path(self.name).with_suffix('.part')
-        part.write_text(json.dumps(data, indent=1))
-        os.replace(part, self.path(self.name))          # never a half written file

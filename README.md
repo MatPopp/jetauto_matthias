@@ -175,6 +175,9 @@ The view "2D map" shows the map with the robot and the lidar points.
 
 - "2D mapping" builds the map with the lidar (slam_toolbox), "3D mapping" with camera and lidar (RTAB-Map). For 3D **the arm
   moves** to a pose that looks straight ahead and is locked there until "Stop mapping". The panel asks before.
+- In the view "2D map" you can draw target poses, areas of interest, containers and objects into the map
+  ([how](feature_definitions/map_annotations.md)). "Save as" writes them to `NAME.annotations.json` beside the map. A
+  detector can send containers and objects on the topic `/jetauto_panel/map_objects`.
 - "Save as" writes `NAME.pgm` and `NAME.yaml` to `~/ros2_ws/src/slam/maps`, after a 3D mapping also the database to
   `~/.ros/rtabmap_maps/NAME.db`. Existing maps are never overwritten. A map that is not saved is lost when the panel ends.
 - RTAB-Map deletes its last database `~/.ros/rtabmap.db` at every start. The panel copies it to `~/.ros/rtabmap_backups` before,

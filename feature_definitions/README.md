@@ -19,6 +19,6 @@ Every definition has the same structure:
 | [put_into.md](put_into.md): put the held object into a container or behind an edge | in progress, steps 0 and 1 of 3 accepted, steps 2 and 3 built, not yet accepted |
 | [responsiveness.md](responsiveness.md): workers spread across the processor cores, so that the app stays responsive | in progress, step 1 of 3 accepted |
 | [gui_rework.md](gui_rework.md): one page with a strip of live previews and the chosen view large | implemented |
-| [map_annotations.md](map_annotations.md): pose arrows, areas, containers and objects in the 2D map | in progress, steps 0 to 3 of 4 built, step 3 not yet accepted |
+| [map_annotations.md](map_annotations.md): pose arrows, areas, containers and objects in the 2D map | in progress, all 4 steps built, step 4 not yet accepted |
 
 States: idea, planned, in progress (with the step), implemented.

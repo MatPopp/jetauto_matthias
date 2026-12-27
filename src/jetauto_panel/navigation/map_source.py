@@ -13,11 +13,14 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy, qos
 from rclpy.serialization import deserialize_message
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan, PointCloud2
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from jetauto_panel.navigation import conversions as conv
+from jetauto_panel.navigation.map_files import Refused
 
 MAP, ODOM, BASE = 'map', 'odom', 'base_footprint'
+OBJECTS_TOPIC = '/jetauto_panel/map_objects'       # containers and floor objects of a detector, see annotations.py
 
 
 class MapSource(Node):
@@ -31,6 +34,8 @@ class MapSource(Node):
         self.raw_cloud, self.cloud_number = None, 0
         self._cloud, self._cloud_number = None, 0
         self.scan, self.scan_time = None, 0.0
+        self.detections = None             # takes (text, frame) of a detector's message, see OBJECTS_TOPIC
+        self.refused = None                # the last message of that kind that was logged
         self.tf = Buffer(cache_time=Duration(seconds=10.0))
         self.listener = TransformListener(self.tf, self, spin_thread=False)
         # transient local: also get a map that was sent before this node started
@@ -40,6 +45,7 @@ class MapSource(Node):
         # Only RTAB-Map sends it. raw: some MB each time, decoded only if a page shows it
         self.create_subscription(PointCloud2, '/cloud_map', self.on_cloud, kept, raw=True)
         self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(String, OBJECTS_TOPIC, self.on_objects, 10)
 
     def on_map(self, msg):
         with self.lock:
@@ -53,6 +59,20 @@ class MapSource(Node):
 
     def on_scan(self, msg):
         self.scan, self.scan_time = msg, time.monotonic()
+
+    def on_objects(self, msg):
+        if self.detections is None:
+            return
+        frame = self.frame()
+        if frame != MAP and self.map_msg is not None:
+            frame = None                       # the map of an ended mapping is shown
+        try:
+            self.detections(msg.data, frame)
+            self.refused = None
+        except Refused as e:
+            if str(e) != self.refused:         # a detector sends often
+                self.refused = str(e)
+                self.get_logger().warning(self.refused)
 
     def forget_map(self):
         """A new mapping starts: the old map is not shown any more."""

@@ -1,11 +1,13 @@
 """Starting, stopping and saving of the mapping, with simulated programs, files in a temporary folder and a simulated arm.
 Nothing real is started, moved or saved."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,6 +15,7 @@ from unittest import mock
 import numpy as np
 
 from helpers import FakeArm, FakeJoints, IMAGING
+from jetauto_panel.navigation.annotations import AnnotationStore
 from jetauto_panel.navigation.map_files import MapFiles, Refused
 from test_map import grid
 
@@ -278,6 +281,41 @@ class Start(Folders):
 
 
 @unittest.skipIf(ms is None, 'ROS 2 is not sourced')
+@unittest.skipIf(ms is None, 'needs ROS')
+class Drawings(Folders):
+    """What is drawn into the map goes with it."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = AnnotationStore(self.files.maps, self.files.annotation_backups)
+        self.source = types.SimpleNamespace(map_msg=grid(CELLS, x=-1.0, y=2.0))
+        self.mapping = ms.Mapping(self.source, self.files, annotations=self.store)
+
+    def test_saved_with_the_map(self):
+        self.store.add_pose(1, 2, 0)
+        self.mapping.save('room')
+        saved = self.files.maps / 'room.annotations.json'
+        self.assertIn(str(saved), self.mapping.text)
+        self.assertEqual(json.loads(saved.read_text())['map'], dict(frame='map', resolution=0.05, origin=[-1.0, 2.0]))
+        self.assertFalse(self.store.unsaved)
+
+    def test_names_taken_by_drawings(self):
+        (self.files.maps / 'old.annotations.json').write_text('old')
+        for name in ('old', 'current'):
+            with self.assertRaises(Refused):
+                self.mapping.save(name)
+        self.assertEqual([p.name for p in self.files.maps.iterdir()], ['old.annotations.json'])
+
+    def test_question_before_a_new_mapping(self):
+        widget = MappingWidget(self.mapping)
+        self.mapping.saved = self.source.map_msg                # the map is saved
+        self.store.add_pose(1, 2, 0)
+        widget.ask('2D')
+        self.assertTrue(widget.confirm.visible)
+        self.assertIn('not saved', widget.question.object)
+
+
+@unittest.skipIf(ms is None, 'needs ROS')
 class Park(unittest.TestCase):
     POSE = (500, 750, 0, 375, 500)
 

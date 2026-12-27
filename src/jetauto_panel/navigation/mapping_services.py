@@ -39,18 +39,25 @@ def running_programs():
     return sorted(found)
 
 
+def short(path):
+    """The path as it is shown, ~ for the home folder."""
+    text, home = str(path), str(Path.home())
+    return '~' + text[len(home):] if text.startswith(home + os.sep) else text
+
+
 class Mapping:
     FIRST_MAP = 45.0           # s until the first map should be there
     # RTAB-Map writes the rest of its database when it is stopped. ros2 launch would kill it after 10 s
     SAVE_TIME = 60
 
     def __init__(self, source, files, take_arm=None, stop_arm=None, before=None, after=None, launch_folder=LAUNCH_FOLDER,
-                 programs=running_programs, popen=subprocess.Popen):
+                 programs=running_programs, popen=subprocess.Popen, annotations=None):
         """take_arm(): moves the arm into the pose for 3D mapping, keeps it there and returns a function that gives it
                        back. Raises Refused.
         stop_arm(): ends that movement
-        before(), after(): around every mapping, e.g. to stop what needs the computer's power"""
-        self.source, self.files = source, files
+        before(), after(): around every mapping, e.g. to stop what needs the computer's power
+        annotations: the AnnotationStore of the map: saved with it, empty at a new mapping"""
+        self.source, self.files, self.annotations = source, files, annotations
         self.take_arm = take_arm or (lambda: lambda: None)
         self.stop_arm = stop_arm or (lambda: None)
         self.before, self.after = before or (lambda: None), after or (lambda: None)
@@ -107,7 +114,15 @@ class Mapping:
             msg = self.source.map_msg
             files = self.files.save(name, msg, with_database=in_3d)
             self.saved = msg
-            self.text = 'Saved: ' + ', '.join(str(f) for f in files)
+            self.text = 'Saved:\n' + '\n'.join(short(f) for f in files)      # one per line: the side bar is narrow
+            if self.annotations is not None:
+                origin = msg.info.origin.position
+                self.annotations.note_map(MAP, round(msg.info.resolution, 6), [origin.x, origin.y])
+                try:
+                    self.annotations.save_as(name)
+                    self.text += f'\n{short(self.annotations.path(name.strip()))}'
+                except Refused as e:
+                    self.text += f'\nThe drawings in it are NOT saved: {e}'
 
     # ------------------------------------------------------------------ in the background
 
@@ -126,6 +141,10 @@ class Mapping:
                 return
             prepared = True
             self.before()
+            if self.annotations is not None:
+                copy = self.annotations.new_mapping()
+                if copy:
+                    note += f' The drawings of the last map were copied to {copy}.'
             self.source.forget_map()
             self.map_mode = mode
             self.text = f'Waiting for the first {mode} map ...{note}'

@@ -26,6 +26,8 @@ from jetauto_panel.grip.drive_closer import DriveCloser
 from jetauto_panel.grip.grip_object import GripObject
 from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
+from jetauto_panel.navigation.annotations import AnnotationStore
+from jetauto_panel.navigation.map_editor import MapDrawings, MapEditor
 from jetauto_panel.navigation.map_files import MapFiles, Refused
 from jetauto_panel.navigation.map_source import MapSource
 from jetauto_panel.navigation.mapping_services import IDLE, Mapping
@@ -164,8 +166,14 @@ class RobotApp:
 
         self.robot_model = RobotModel(self.map_source)
         robot_model.FOLDER.mkdir(parents=True, exist_ok=True)
-        self.mapping = Mapping(self.map_source, MapFiles(), take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
-                               before=self.stop_grip_suggestions, after=self.start_grip_suggestions)
+        # What is drawn into the 2D map (feature_definitions/map_annotations.md): saved with the map
+        files = MapFiles()
+        self.annotations = AnnotationStore(files.maps, files.annotation_backups)
+        self.annotations.warn_restarted()
+        self.map_source.detections = self.annotations.apply_message
+        self.mapping = Mapping(self.map_source, files, take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
+                               before=self.stop_grip_suggestions, after=self.start_grip_suggestions,
+                               annotations=self.annotations)
 
         self.app = pn.serve({'/': self.page},
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
@@ -191,19 +199,25 @@ class RobotApp:
         slides = SlideView(titles=['RGB camera', 'Depth camera', '2D map', '3D map'], side_width=SIDE_WIDTH)
         map_2d = MapWidget(self.map_source, width=600, height=600, shown=lambda: slides.selected == 2).start()
         map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
+        # "Move to pose" cannot be used yet: driving there needs a navigation of its own
+        editor = MapEditor(map_2d, self.annotations, files=False).start()
+        small_map = MapWidget(self.map_source, width=230, height=170, preview=True).start()
+        MapDrawings(small_map.plot, self.annotations, small=True).start()
         depth = pn.Column(depth_keyboard.panel(), self.click_target_widget.depth_panel(), sizing_mode='stretch_width')
-        slides.views = [rgb, depth, map_2d.panel(), map_3d.panel()]
+        slides.views = [rgb, depth, editor.view(), map_3d.panel()]
         slides.previews = [
             self.preview_image(stream_url(robot_host(), "8080", RGB_TOPIC, '&width=240&height=150&quality=50')),
             self.preview_image(stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)),
-            MapWidget(self.map_source, width=230, height=170, preview=True).start().panel(),
+            small_map.panel(),
             WorldWidget(self.robot_model, width=230, height=170, preview=True).start().panel()]
 
         cameras = pn.Column(keyboard.sensitivity, self.joints_widget.panel(), self.grip_widget.panel())
-        maps = pn.Column(MappingWidget(self.mapping).start_updates().panel(), visible=False)
+        maps = pn.Column(MappingWidget(self.mapping, width=SIDE_WIDTH - 30).start_updates().panel(), editor.side, visible=False)
+        editor.side.visible = False
 
         def choose(event):
             cameras.visible, maps.visible = event.new < 2, event.new >= 2
+            editor.side.visible = event.new == 2
         slides.param.watch(choose, 'selected')
         slides.side = [self.drive_widget.panel(), cameras, maps]
 

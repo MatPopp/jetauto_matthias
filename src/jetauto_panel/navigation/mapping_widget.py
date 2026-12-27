@@ -7,6 +7,8 @@ from jetauto_panel.navigation.mapping_services import IDLE, STOPPING
 ARM_MOVES = '**The arm moves** to a pose where the camera looks straight ahead, and stays there until the mapping is ' \
             'stopped. Keep the area around the arm free.'
 NOT_SAVED = 'The present map is **not saved** and will be replaced.'
+DRAWINGS = 'What is drawn into the map (poses, areas, markers) is **not saved**. The new map starts without it, a copy ' \
+           'is kept.'
 
 
 class MappingWidget:
@@ -54,7 +56,9 @@ class MappingWidget:
             self.close_question()              # started on another page meanwhile
 
     def ask(self, mode):
-        reasons = ([ARM_MOVES] if mode == '3D' else []) + ([NOT_SAVED] if self.mapping.unsaved else [])
+        drawn = self.mapping.annotations is not None and self.mapping.annotations.unsaved
+        reasons = ([ARM_MOVES] if mode == '3D' else []) + ([NOT_SAVED] if self.mapping.unsaved else []) \
+            + ([DRAWINGS] if drawn else [])
         if not reasons:
             self.start(mode)
             return
