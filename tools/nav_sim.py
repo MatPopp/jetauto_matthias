@@ -50,6 +50,9 @@ GOALS.append(('a leftover in the map, the robot stands on it', (0.0, 1.4, 0), (3
 LEFTOVERS = [(0.0, 0.15, 1.35, 1.45), (1.9, 2.0, 1.1, 1.7)]   # under the robot, and across its way
 
 
+NO_MAP = False                                                # --no-map: map and map -> odom come from elsewhere
+
+
 def room(boxes=(BOX,)):
     grid = np.zeros((SIZE[1], SIZE[0]), np.int8)
     grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 100
@@ -110,6 +113,8 @@ class Robot(Node):
         self.commands.append((time.monotonic() + self.DELAY, np.array([msg.linear.x, msg.linear.y, msg.angular.z])))
 
     def publish_map(self):
+        if NO_MAP:
+            return
         m = OccupancyGrid()
         m.header.frame_id, m.header.stamp = 'map', self.get_clock().now().to_msg()
         m.info.resolution, m.info.width, m.info.height = RES, SIZE[0], SIZE[1]
@@ -135,6 +140,8 @@ class Robot(Node):
         stamp = self.get_clock().now().to_msg()
         transforms = []
         for parent, child, pose in (('map', 'odom', (0, 0, 0)), ('odom', 'base_footprint', self.pose)):
+            if NO_MAP and parent == 'map':
+                continue                                       # a real mapping program says that
             t = TransformStamped()
             t.header.stamp, t.header.frame_id, t.child_frame_id = stamp, parent, child
             t.transform.translation.x, t.transform.translation.y = float(pose[0]), float(pose[1])
@@ -144,7 +151,7 @@ class Robot(Node):
         o = Odometry()
         o.header.stamp, o.header.frame_id, o.child_frame_id = stamp, 'odom', 'base_footprint'
         o.pose.pose.position.x, o.pose.pose.position.y = float(self.pose[0]), float(self.pose[1])
-        o.pose.pose.orientation = transforms[1].transform.rotation
+        o.pose.pose.orientation = transforms[-1].transform.rotation
         o.twist.twist.linear.x, o.twist.twist.linear.y, o.twist.twist.angular.z = (float(a) for a in self.velocity)
         self.odom.publish(o)
 
@@ -223,7 +230,10 @@ def main():
     args.add_argument('--nav-topic', default='controller/cmd_vel', help='what moves the simulated robot')
     args.add_argument('--no-nav2', action='store_true')
     args.add_argument('--only', type=int, help='number of one goal')
+    args.add_argument('--no-map', action='store_true', help='for a real mapping program on the simulated lidar')
     args = args.parse_args()
+    global NO_MAP
+    NO_MAP = args.no_map
     if os.environ.get('ROS_DOMAIN_ID') in (None, '', '0'):
         sys.exit('Not on ROS_DOMAIN_ID 0: that is the robot. Set ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=1')
     rclpy.init()

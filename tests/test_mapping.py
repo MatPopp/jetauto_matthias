@@ -17,6 +17,7 @@ import numpy as np
 from helpers import FakeArm, FakeJoints, IMAGING
 from jetauto_panel.navigation.annotations import AnnotationStore
 from jetauto_panel.navigation.map_files import MapFiles, Refused
+from jetauto_panel.navigation.map_memory import MapMemory
 from test_map import grid
 
 try:
@@ -103,6 +104,14 @@ class Files(Folders):
 class FakeSource:
     def __init__(self):
         self.map_msg, self.map_number, self.mapping, self.scan = None, 0, False, True
+        self.maps_received, self.hold_map = 0, False
+        self.where, self.odom, self.map_to_odom = np.eye(4), np.eye(4), np.eye(4)
+
+    def robot(self, frame):
+        return self.odom if frame == 'odom' else self.where
+
+    def correction(self):
+        return self.map_to_odom
 
     def frame(self):
         return 'map' if self.mapping else 'odom'
@@ -161,7 +170,8 @@ class Start(Folders):
 
     def test_2d(self):
         self.run_mapping('2D')
-        self.assertTrue(self.commands[0][2].endswith('include/slam_base.launch.py'))
+        self.assertTrue(self.commands[0][2].endswith('launch/slam_2d.launch.py') and Path(self.commands[0][2]).exists())
+        self.assertIn('update:=true', self.commands[0])
         self.mapping.save('room')
         time.sleep(0.5)
         self.assertIn('Saved', self.mapping.text)            # is not replaced by "runs"
@@ -171,6 +181,36 @@ class Start(Folders):
         self.assertIsNotNone(self.processes[0].returncode)
         self.assertEqual(self.log, ['before', 'program', 'after'])      # the arm is not touched
         self.assertNotIn('not saved', self.mapping.text)
+
+    def test_starts_by_itself_once_the_lidar_is_there(self):
+        self.source.scan = False
+        self.mapping.start_when_ready('2D', settle=0.05, period=0.05)
+        time.sleep(0.2)
+        self.assertEqual((self.mapping.state, self.commands), (ms.IDLE, []))
+        self.assertIn('not started yet', self.mapping.text)
+        self.source.scan = True
+        end = time.monotonic() + 5
+        while not self.processes and time.monotonic() < end:
+            time.sleep(0.02)
+        self.source.new_map()
+        self.wait_for(ms.RUNNING)
+
+    def test_no_start_by_itself_after_stop(self):
+        self.source.scan = False
+        self.mapping.start_when_ready('2D', settle=0.05, period=0.05)
+        self.mapping.stop()
+        self.source.scan = True
+        time.sleep(0.3)
+        self.assertEqual(self.commands, [])
+
+    def test_gives_up_starting_by_itself(self):
+        self.others = ['rtabmap']
+        self.mapping.start_when_ready('2D', settle=0.02, period=0.02, patience=0.1)
+        time.sleep(0.5)
+        self.assertIn('not started:', self.mapping.text)
+        self.others = []
+        time.sleep(0.2)
+        self.assertEqual(self.commands, [])
 
     def test_3d_order_and_backup(self):
         self.database()
@@ -313,6 +353,146 @@ class Drawings(Folders):
         widget.ask('2D')
         self.assertTrue(widget.confirm.visible)
         self.assertIn('not saved', widget.question.object)
+
+
+class FakeSlam:
+    """slam_toolbox's services: its state is a file that says how often it was written."""
+
+    def __init__(self):
+        self.written, self.loaded = 0, []
+
+    def serialize(self, path):
+        self.written += 1
+        for suffix in ('.posegraph', '.data'):
+            path.with_name(path.name + suffix).write_text(str(self.written))
+        return True
+
+    def deserialize(self, path, pose, only_find=False):
+        self.loaded.append((path.name, pose, only_find))
+        return True
+
+
+@unittest.skipIf(ms is None, 'ROS 2 is not sourced')
+class Remembered(Folders):
+    """"Update map", "Find the robot" and "Redraw map"."""
+
+    def setUp(self):
+        super().setUp()
+        log = mock.patch.object(ms, 'LOG', str(self.folder / 'mapping.log'))
+        log.start()
+        self.addCleanup(log.stop)
+        self.source, self.slam, self.commands, self.searched = FakeSource(), FakeSlam(), [], []
+        self.found = (1.0, 2.0, 0.5)
+        self.memory = MapMemory(self.files.maps, self.folder / 'last')
+        self.store = AnnotationStore(self.files.maps, self.files.annotation_backups)
+
+        def popen(command, **kwargs):
+            self.commands.append(command)
+            process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], **kwargs)
+
+            def send_maps():                                   # as the program does, again and again
+                while process.poll() is None:
+                    time.sleep(0.1)
+                    self.source.maps_received += 1
+                    if not self.source.hold_map:
+                        self.source.new_map()
+            threading.Thread(target=send_maps, daemon=True).start()
+            return process
+
+        def find(stored, thorough=False):
+            self.searched.append(thorough)
+            return self.found
+        self.mapping = ms.Mapping(self.source, self.files, programs=lambda: [], popen=popen, annotations=self.store,
+                                  memory=self.memory, slam=self.slam, find=find)
+        self.mapping.FIRST_MAP = 2.0
+        self.addCleanup(lambda: self.mapping.stop(wait=True))
+
+    def until(self, cond, seconds=10.0):
+        end = time.monotonic() + seconds
+        while not cond() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(cond(), self.mapping.text)
+
+    def running(self, programs):
+        self.until(lambda: len(self.commands) == programs and self.mapping.state == ms.RUNNING)
+
+    def start(self):
+        self.mapping.start('2D')
+        self.running(1)
+        self.until(lambda: self.memory.load() is not None)
+
+    def test_switched_off_the_stored_map_stays(self):
+        self.start()
+        self.source.where = np.array([[0, -1, 0, 3.0], [1, 0, 0, 4.0], [0, 0, 1, 0], [0, 0, 0, 1.0]])
+        self.mapping.set_updating(False)
+        self.running(2)
+        self.assertIn('update:=false', self.commands[1])
+        self.assertEqual(self.slam.loaded, [('last', (3.0, 4.0, np.pi / 2), True)])     # where it is, not searched
+        self.assertEqual(self.searched, [])
+        self.assertIn('not updated', self.mapping.text)
+        written = self.slam.written
+        self.mapping.save('room')                              # copies the files: it cannot write its state then
+        self.assertIsNotNone(self.memory.load('room'))
+        self.mapping.stop(wait=True)
+        self.assertEqual(self.slam.written, written)
+
+    def test_switched_on_again(self):
+        self.mapping.updating = False
+        self.mapping.start('2D')                               # nothing stored: it has to build the map
+        self.running(1)
+        self.assertIn('update:=true', self.commands[0])
+
+    def test_kept_again_only_after_the_robot_has_moved(self):
+        self.mapping.KEEP_EVERY = 0.0
+        self.start()
+        time.sleep(0.8)
+        self.assertEqual(self.slam.written, 1)
+        self.source.odom = np.eye(4)
+        self.source.odom[0, 3] = 0.5
+        self.until(lambda: self.slam.written == 2)
+
+    def test_find_the_robot(self):
+        self.start()
+        self.found = None
+        self.mapping.find_robot()
+        self.until(lambda: 'not found' in self.mapping.text)
+        self.assertEqual((len(self.commands), self.mapping.state), (1, ms.RUNNING))      # nothing is changed
+        self.found, written = (1.0, 2.0, 0.5), self.slam.written
+        self.mapping.find_robot()
+        self.running(2)
+        self.assertEqual(self.searched, [True, True])
+        self.assertEqual(self.slam.loaded, [('last', (1.0, 2.0, 0.5), False)])
+        self.assertEqual(self.slam.written, written)           # the map with the wrong place was not kept
+
+    def test_redraw_moves_the_drawings(self):
+        self.start()
+        self.store.add_pose(2.0, 0.0, 0.0)
+        old = np.eye(4)
+        old[0, 3] = 1.0                                        # in the old map, odom lies 1 m further in x
+        self.source.map_to_odom = old
+        self.mapping.redraw()
+        self.source.map_to_odom = np.eye(4)                    # the new map is where odom is
+        self.running(2)
+        self.until(lambda: not self.store.hidden)
+        pose = next(iter(self.store.poses.values()))
+        self.assertAlmostEqual(pose.x, 1.0)
+        self.assertEqual(self.slam.loaded, [])
+        self.assertTrue((self.memory.folder / 'previous.posegraph').exists())
+
+    def test_redraw_needs_the_place(self):
+        with self.assertRaises(Refused):
+            self.mapping.redraw()
+
+    def test_buttons(self):
+        w = MappingWidget(self.mapping)
+        self.assertTrue(w.update_switch.value)
+        self.assertTrue(w.find_button.disabled and w.redraw_button.disabled)
+        self.start()
+        w.update()
+        self.assertFalse(w.find_button.disabled or w.redraw_button.disabled)
+        w.update_switch.value = False
+        self.running(2)
+        self.assertFalse(self.mapping.updating)
 
 
 @unittest.skipIf(ms is None, 'needs ROS')

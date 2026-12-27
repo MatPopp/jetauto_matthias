@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # encoding: utf-8
+import math
 import signal
 import subprocess
 import sys
 
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 
 import panel as pn
 
@@ -13,6 +15,7 @@ from jetauto_panel.arm.joints_widget import HiwonderArmNode, JointsWidget
 from jetauto_panel.drive.drive_widget import DriveNode, DriveWidget
 from jetauto_panel.grip.grip_widget import GripWidget
 from jetauto_panel.arm.looker import ArmLooker
+from jetauto_panel.drive import approach as ap
 from jetauto_panel.drive.approach_driver import ApproachDriver
 from jetauto_panel.drive.keyboard_actions import KeyboardActions
 from jetauto_panel.drive.keyboard_mode import KeyboardMode
@@ -28,14 +31,17 @@ from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
 from jetauto_panel.navigation.annotations import AnnotationStore
 from jetauto_panel.navigation.map_editor import MapDrawings, MapEditor
+from jetauto_panel.navigation.locate import locate
 from jetauto_panel.navigation.map_files import MapFiles, Refused
-from jetauto_panel.navigation.map_source import MapSource
+from jetauto_panel.navigation.map_memory import MapMemory
+from jetauto_panel.navigation.map_source import ODOM, MapSource
 from jetauto_panel.navigation.mapping_services import IDLE, Mapping
 from jetauto_panel.navigation.mapping_widget import MappingWidget
 from jetauto_panel.navigation.nav_client import NavClient
 from jetauto_panel.navigation.nav_driver import NavDriver
 from jetauto_panel.navigation.nav_services import NavServices
 from jetauto_panel.navigation.route_drawing import RouteDrawing
+from jetauto_panel.navigation.slam_client import SlamClient
 from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
@@ -58,7 +64,10 @@ class RobotApp:
         self.port = port
         self.closing = False
 
-        rclpy.init()
+        # ROS must not end on Ctrl+C by itself: the map is saved and the wheels are stopped first, shutdown()
+        rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(number, signal.default_int_handler)      # KeyboardInterrupt ends spin()
         # One executor for all nodes. MultiThreadedExecutor is required so the async
         # service callbacks of the joints widget are processed while spinning.
         self.executor = MultiThreadedExecutor()
@@ -76,6 +85,8 @@ class RobotApp:
         self.build_panel()
 
         self.start_grip_suggestions()
+        # The map and "Move to pose" are there without a click
+        self.mapping.start_when_ready('2D')
 
         try:
             self.executor.spin()
@@ -86,7 +97,7 @@ class RobotApp:
 
     def start_grip_suggestions(self):
         # They need a lot of calculation, so they run in a process of their own (not stopped by Ctrl+C in this
-        # terminal, shutdown() does that). While a mapping runs they are stopped, it needs the computer's power.
+        # terminal, shutdown() does that). While a 3D mapping runs they are stopped, it needs the computer's power.
         if self.closing:
             return
         self.grip_process = subprocess.Popen(
@@ -177,11 +188,13 @@ class RobotApp:
         # What is drawn into the 2D map (feature_definitions/map_annotations.md): saved with the map
         files = MapFiles()
         self.annotations = AnnotationStore(files.maps, files.annotation_backups)
-        self.annotations.warn_restarted()
+        memory = MapMemory(files.maps)
+        if memory.load() is None:            # else they come back with the last map
+            self.annotations.warn_restarted()
         self.map_source.detections = self.annotations.apply_message
         self.mapping = Mapping(self.map_source, files, take_arm=self.take_arm_for_mapping, stop_arm=self.grip_widget.stop,
                                before=self.before_mapping, after=self.after_mapping,
-                               annotations=self.annotations)
+                               annotations=self.annotations, memory=memory, slam=SlamClient(), find=self.find_in_map)
         # "Move to pose" (feature_definitions/move_to_pose.md): Nav2 and its relay run as long as a mapping does
         self.nav_services = NavServices()
         self.nav_driver = NavDriver(
@@ -196,14 +209,34 @@ class RobotApp:
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
                             allow_websocket_origin=["*"], show=False)
 
+    def find_in_map(self, stored, thorough=False):
+        """The robot's place (x, y, yaw) in a stored map, from what the lidar sees now; None if it is not sure."""
+        scan, before = self.map_source.scan, self.map_source.robot(ODOM)
+        if scan is None or before is None or not self.map_source.has_scan():
+            return None
+        points = ap.lidar_points(scan.ranges, scan.angle_min, scan.angle_increment, max(scan.range_min, 0.1), 8.0)
+        points = ap.without_robot(points)
+        pulses = self.click_target_widget.follower.pulses
+        if pulses is not None:
+            points = ap.without_arm(points, arm_and_object(self.grip_widget.held, pulses))
+        found = locate(stored.grid, stored.resolution, stored.origin, points, thorough)
+        after = self.map_source.robot(ODOM)
+        if found is None or not found.sure or after is None:
+            return None
+        moved = math.hypot(*(after[:2, 3] - before[:2, 3]))
+        turned = math.acos(max(-1.0, min(1.0, float(after[:2, 0] @ before[:2, 0]))))
+        return found.pose if moved < 0.05 and turned < math.radians(5) else None      # it was driven meanwhile
+
     def before_mapping(self):
-        self.stop_grip_suggestions()
+        if self.mapping.mode == '3D':        # a 2D mapping runs all the time, gripping has to work then
+            self.stop_grip_suggestions()
         self.nav_services.start(lidar_map=self.mapping.mode == '2D')
 
     def after_mapping(self):
         self.nav_driver.stop('the mapping has ended')
         self.nav_services.stop()
-        self.start_grip_suggestions()
+        if self.mapping.mode == '3D':
+            self.start_grip_suggestions()
 
     def show_board_state(self, text):
         self.board_alert.param.update(object=text, visible=bool(text))
@@ -223,7 +256,7 @@ class RobotApp:
 
         rgb = pn.Column(keyboard.panel(), self.click_target_widget.panel(), sizing_mode='stretch_width')
         slides = SlideView(titles=['RGB camera', 'Depth camera', '2D map', '3D map'], side_width=SIDE_WIDTH)
-        map_2d = MapWidget(self.map_source, width=600, height=600, shown=lambda: slides.selected == 2).start()
+        map_2d = MapWidget(self.map_source, fill=True, shown=lambda: slides.selected == 2).start()
         map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
         editor = MapEditor(map_2d, self.annotations, move=self.nav_driver.move, stop=self.nav_driver.stop,
                            files=False).start()
@@ -231,7 +264,7 @@ class RobotApp:
         small_map = MapWidget(self.map_source, width=230, height=170, preview=True).start()
         MapDrawings(small_map.plot, self.annotations, small=True).start()
         depth = pn.Column(depth_keyboard.panel(), self.click_target_widget.depth_panel(), sizing_mode='stretch_width')
-        slides.views = [rgb, depth, pn.Column(route.text, editor.view()), map_3d.panel()]
+        slides.views = [rgb, depth, pn.Column(route.text, editor.view(), sizing_mode='stretch_width'), map_3d.panel()]
         slides.previews = [
             self.preview_image(stream_url(robot_host(), "8080", RGB_TOPIC, '&width=240&height=150&quality=50')),
             self.preview_image(stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)),

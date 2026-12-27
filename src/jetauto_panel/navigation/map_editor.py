@@ -218,6 +218,8 @@ class MapDrawings:
                 return
             self.shown_revision = self.store.revision
             items = dict(self.store.poses), list(self.store.pose_list), dict(self.store.areas), dict(self.store.markers)
+            if self.store.hidden:
+                items = {}, [], {}, {}
         self.draw(*items)
 
     def draw(self, poses, order, areas, markers, selected=None):
@@ -369,7 +371,7 @@ class MapEditor:
 
     def view(self):
         """The map with the choice of what dragging does. What belongs beside it is `side`."""
-        return pn.Column(self.mode_buttons, self.map.panel())
+        return pn.Column(self.mode_buttons, self.map.panel(), sizing_mode='stretch_width')
 
     def panel(self):
         return pn.Row(self.view(), self.side)
@@ -538,6 +540,8 @@ class MapEditor:
         self.shown = (revision, self.selected)
         if warning:
             self.message.object = warning
+        if self.store.hidden:
+            poses, order, areas, markers = {}, [], {}, {}
         self.drawings.draw(poses, order, areas, markers, self.selected)
         pose, area, marker = (d.get(self.selected) for d in (poses, areas, markers))
         if pose is not None:

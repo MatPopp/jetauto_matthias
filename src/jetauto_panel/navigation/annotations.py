@@ -97,6 +97,7 @@ class AnnotationStore:
         self.backups = self.folder if backups is None else Path(backups)
         self.lock = threading.RLock()
         self.revision = 0
+        self.hidden = False                    # not shown: their map is not there yet
         self.name, self.warning = CURRENT, ''
         self.map_info = dict(frame=None, resolution=None, origin=None)     # of the map the positions belong to
         self.poses, self.pose_list = {}, []                               # id -> Pose, ids in the wanted order
@@ -126,6 +127,12 @@ class AnnotationStore:
             return self.name == CURRENT and bool(self.poses or self.areas
                                                  or any(m.source == MANUAL for m in self.markers.values()))
 
+    def hide(self, hidden):
+        with self.lock:
+            if hidden != self.hidden:
+                self.hidden = hidden
+                self.revision += 1
+
     def warn_restarted(self):
         """The panel has started: nothing that was drawn before fits its map any more."""
         with self.lock:
@@ -153,6 +160,23 @@ class AnnotationStore:
             self.poses, self.pose_list, self.areas, self.markers, self.ignored = {}, [], {}, {}, set()
             self._changed()
             return copy
+
+    def move(self, matrix):
+        """Everything goes to where it is in a new map of the same place. matrix: 4 x 4, old map -> new map. What was
+        opened from a saved file is not changed in it, it goes on as unsaved work."""
+        turn = math.atan2(matrix[1][0], matrix[0][0])
+
+        def at(x, y):
+            return (float(matrix[0][0] * x + matrix[0][1] * y + matrix[0][3]),
+                    float(matrix[1][0] * x + matrix[1][1] * y + matrix[1][3]))
+        with self.lock:
+            self.name = CURRENT
+            self.poses = {i: replace(p, x=at(p.x, p.y)[0], y=at(p.x, p.y)[1],
+                                     yaw=math.atan2(math.sin(p.yaw + turn), math.cos(p.yaw + turn)))
+                          for i, p in self.poses.items()}
+            self.areas = {i: replace(a, points=[list(at(*q)) for q in a.points]) for i, a in self.areas.items()}
+            self.markers = {i: replace(m, x=at(m.x, m.y)[0], y=at(m.x, m.y)[1]) for i, m in self.markers.items()}
+            self._changed()
 
     def add_pose(self, x, y, yaw):
         with self.lock:

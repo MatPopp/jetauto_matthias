@@ -46,7 +46,8 @@ Buttons "2D mapping", "3D mapping", "Stop", "Save as ...".
   only after "Stop mapping" (it is complete only then).
 - 3D mapping needs the arm in the `horizontal` pose (servos 1-5: 500, 750, 0, 375, 500). The panel asks before it
   moves the arm, and the arm controls are locked while 3D mapping runs.
-- The grip suggestion process is stopped while mapping (it used most of the CPU) and started again afterwards.
+- A 2D mapping starts with the panel, as soon as there is lidar data.
+- The grip suggestion process is stopped during a 3D mapping and started again afterwards. It calculates only on request.
 - A mapping program that crashes is noticed, the arm is given back and the text says so.
 
 Code: `mapping_services.py` (start / stop), `map_files.py` (files), `mapping_widget.py` (buttons), `GripWidget.park()` (the

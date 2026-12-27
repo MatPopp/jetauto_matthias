@@ -8,6 +8,36 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 
+_sleep, _monotonic, _wait = time.sleep, time.monotonic, threading.Condition.wait
+_clock = dict(rate=1.0, real=_monotonic(), shown=_monotonic())
+
+
+def _now():
+    return _clock['shown'] + (_monotonic() - _clock['real']) * _clock['rate']
+
+
+def _set_rate(rate):
+    _clock.update(shown=_now(), real=_monotonic(), rate=rate)        # the clock never jumps
+
+
+def _fast_sleep(seconds):               # named functions: what is sent to another process must be found by name
+    _sleep(seconds / _clock['rate'])
+
+
+def _fast_wait(self, timeout=None):
+    return _wait(self, None if timeout is None else timeout / _clock['rate'])
+
+
+time.monotonic, time.sleep, threading.Condition.wait = _now, _fast_sleep, _fast_wait
+
+
+def fast_clock(rate=3.0):
+    """For tests that mostly wait for a simulated arm or chassis: time passes `rate` times as fast, for the code and
+    the test alike. In a test file:  setUpModule, tearDownModule = fast_clock()
+    Not for tests that measure how long a calculation takes."""
+    return lambda: _set_rate(rate), lambda: _set_rate(1.0)
+
+
 IMAGING = (521, 361, 310, 72, 515)
 K = np.array([[418.2, 0, 316.0], [0, 418.9, 190.6], [0, 0, 1.0]])
 W, H = 640, 400

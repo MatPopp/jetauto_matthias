@@ -5,6 +5,7 @@ transform map -> odom is missing or old, then the frame is `odom`: where the rob
 """
 import threading
 import time
+from collections import deque
 
 from nav_msgs.msg import OccupancyGrid
 from rclpy.duration import Duration
@@ -25,16 +26,20 @@ OBJECTS_TOPIC = '/jetauto_panel/map_objects'       # containers and floor object
 
 class MapSource(Node):
     MAX_AGE = 2.0              # s, an older transform or scan does not count: its sender has ended
+    SCANS = 15                 # kept, 1.5 s: the pose for the newest ones may not be here yet
 
     def __init__(self):
         super().__init__('map_source')
         self.lock = threading.Lock()
         self.map_msg, self.map_number = None, 0
         self.cleaned_at = 0.0
+        self.hold_map = False          # no map is taken: a stored one is being loaded
+        self.maps_received = 0         # also those not taken
         self._image, self._image_number = None, 0
         self.raw_cloud, self.cloud_number = None, 0
         self._cloud, self._cloud_number = None, 0
         self.scan, self.scan_time = None, 0.0
+        self.scans = deque(maxlen=self.SCANS)
         self.detections = None             # takes (text, frame) of a detector's message, see OBJECTS_TOPIC
         self.refused = None                # the last message of that kind that was logged
         self.tf = Buffer(cache_time=Duration(seconds=10.0))
@@ -59,6 +64,9 @@ class MapSource(Node):
         self.take_map(msg)
 
     def take_map(self, msg):
+        self.maps_received += 1
+        if self.hold_map:
+            return
         with self.lock:
             self.map_msg, self.map_number = msg, self.map_number + 1
 
@@ -70,6 +78,7 @@ class MapSource(Node):
 
     def on_scan(self, msg):
         self.scan, self.scan_time = msg, time.monotonic()
+        self.scans.append(msg)
 
     def on_objects(self, msg):
         if self.detections is None:
@@ -130,16 +139,23 @@ class MapSource(Node):
     def robot(self, frame):
         return self.lookup(frame, BASE)
 
+    def correction(self):
+        """map -> odom (4 x 4) as the mapping program sends it, None without one."""
+        return self.lookup(MAP, ODOM)
+
     def scan_in(self, frame, flat=True):
         """Lidar points in the frame, None if there is no current scan. n x 2 seen from above, or n x 3 if not flat."""
-        scan = self.scan
         if not self.has_scan():
             return None
-        lidar = scan.header.frame_id
-        # where the lidar was at the time of the scan; if that is not known yet, where it is now
-        pose = self.lookup(frame, lidar, Time.from_msg(scan.header.stamp))
-        if pose is None:
-            pose = self.lookup(frame, lidar)
+        # The newest scan for whose time the pose is known. A newer one with an older pose would be turned against the
+        # map while the robot turns: by the angle it has turned in between
+        for scan in reversed(list(self.scans)):
+            pose = self.lookup(frame, scan.header.frame_id, Time.from_msg(scan.header.stamp))
+            if pose is not None:
+                break
+        else:        # none, e.g. right after the start: where the lidar is now
+            scan = self.scan
+            pose = self.lookup(frame, scan.header.frame_id)
         if pose is None:
             return None
         return conv.place(conv.scan_points(scan), pose) if flat else conv.scan_points_3d(scan, pose)
