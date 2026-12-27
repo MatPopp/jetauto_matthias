@@ -152,6 +152,12 @@ class GripSuggestionNode(Node):
             self.capture_after = None
         return response
 
+    def stop(self):
+        """A capture that waits for an image gives up."""
+        self.stopped = True
+        with self.new_pair:
+            self.new_pair.notify_all()
+
 
 def main(args=None):
     rclpy.init(args=args)
