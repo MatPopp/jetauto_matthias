@@ -1,0 +1,6 @@
+{"checked_by_user": true, "things": [
+  {"name": "dark furniture left", "kind": "ignore", "outline": [[0, 0], [236, 0], [240, 56], [234, 120], [226, 120], [218, 92], [192, 102], [160, 116], [92, 168], [0, 216]]},
+  {"name": "radiator and wall", "kind": "ignore", "outline": [[236, 0], [400, 0], [400, 68], [240, 66]]},
+  {"name": "tree and dark background", "kind": "ignore", "outline": [[400, 0], [639, 0], [639, 120], [560, 108], [500, 96], [410, 93], [408, 68], [394, 30]]},
+  {"name": "chair leg", "kind": "ignore", "outline": [[639, 134], [612, 191], [622, 195], [639, 164]]}
+]}

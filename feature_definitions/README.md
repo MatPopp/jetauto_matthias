@@ -20,5 +20,6 @@ Every definition has the same structure:
 | [responsiveness.md](responsiveness.md): workers spread across the processor cores, so that the app stays responsive | in progress, step 1 of 3 accepted |
 | [gui_rework.md](gui_rework.md): one page with a strip of live previews and the chosen view large | implemented |
 | [map_annotations.md](map_annotations.md): pose arrows, areas, containers and objects in the 2D map | in progress, steps 0 to 3 of 4 built, step 3 not yet accepted |
+| [search_mode.md](search_mode.md): find objects and containers while driving, and note them in the 2D map | in progress, steps 0 to 2 of 3 accepted, step 3 without the panel's side |
 
 States: idea, planned, in progress (with the step), implemented.

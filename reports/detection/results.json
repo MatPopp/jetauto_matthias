@@ -1,0 +1,3066 @@
+{
+ "floor": {
+  "time_ms": 214.60288500020397,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 8,
+    "missed": [
+     "tall box",
+     "blue cube",
+     "sisal toy",
+     "screwdriver"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      6
+     ],
+     "near": [
+      4,
+      6
+     ]
+    },
+    "objects": [
+     6,
+     9
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 5,
+    "missed": [
+     "tall box",
+     "sisal toy",
+     "green cube",
+     "blue cube",
+     "toy mouse",
+     "red cube",
+     "screwdriver"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 4,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      2,
+      5
+     ],
+     "near": [
+      3,
+      7
+     ]
+    },
+    "objects": [
+     3,
+     9
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 6,
+    "missed": [
+     "plastic bag",
+     "blue pen"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 2,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      6,
+      8
+     ]
+    },
+    "objects": [
+     6,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 5,
+    "missed": [
+     "tube"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 5,
+    "missed": [
+     "tube",
+     "screwdriver"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 2,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      2,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     3,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "yolo26s": {
+  "time_ms": 121.41472299941597,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 2,
+    "missed": [
+     "tall box",
+     "box with flaps",
+     "rope toy",
+     "toy mouse",
+     "blue cube",
+     "sisal toy",
+     "red cube",
+     "screwdriver",
+     "orange ball",
+     "green cube"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      1,
+      6
+     ],
+     "near": [
+      1,
+      6
+     ]
+    },
+    "objects": [
+     1,
+     9
+    ],
+    "containers": [
+     1,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 2,
+    "missed": [
+     "tall box",
+     "box with flaps",
+     "sisal toy",
+     "green cube",
+     "blue cube",
+     "rope toy",
+     "toy mouse",
+     "red cube",
+     "screwdriver",
+     "orange ball"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      1,
+      5
+     ],
+     "near": [
+      1,
+      7
+     ]
+    },
+    "objects": [
+     1,
+     9
+    ],
+    "containers": [
+     1,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 1,
+    "missed": [
+     "tall box",
+     "organiser"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      0,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 0,
+    "missed": [
+     "wooden pen",
+     "tube",
+     "red cube",
+     "screwdriver",
+     "remote control",
+     "blue cube",
+     "plastic bag",
+     "blue pen"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      0,
+      8
+     ]
+    },
+    "objects": [
+     0,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 0,
+    "missed": [
+     "bowl"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      0,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 0,
+    "missed": [
+     "bowl"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      0,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 2,
+    "missed": [
+     "tube",
+     "screwdriver",
+     "fish",
+     "blue cube"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      4
+     ]
+    },
+    "objects": [
+     1,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 4,
+    "missed": [
+     "tall box",
+     "screwdriver",
+     "fish"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      4
+     ],
+     "far": [
+      0,
+      1
+     ],
+     "near": [
+      1,
+      2
+     ]
+    },
+    "objects": [
+     3,
+     5
+    ],
+    "containers": [
+     1,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 2,
+    "missed": [
+     "screwdriver",
+     "fish",
+     "blue cube",
+     "green cube"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      1,
+      3
+     ],
+     "near": [
+      1,
+      3
+     ]
+    },
+    "objects": [
+     1,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "fastsam_s": {
+  "time_ms": 521.6738875015471,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 11,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 2,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      6,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 8,
+    "missed": [
+     "sisal toy",
+     "blue cube",
+     "toy mouse",
+     "screwdriver"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 3,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      5
+     ],
+     "near": [
+      5,
+      7
+     ]
+    },
+    "objects": [
+     5,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 3,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 7,
+    "missed": [
+     "blue pen"
+    ],
+    "false": 2,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      7,
+      8
+     ]
+    },
+    "objects": [
+     7,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 2,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 3,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 6,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "mobile_sam": {
+  "time_ms": 11395.055681499853,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 11,
+    "missed": [
+     "orange ball"
+    ],
+    "false": 7,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      6,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 8,
+    "missed": [
+     "blue cube",
+     "toy mouse",
+     "red cube",
+     "screwdriver"
+    ],
+    "false": 5,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 4,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      5
+     ],
+     "near": [
+      4,
+      7
+     ]
+    },
+    "objects": [
+     5,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 1,
+    "missed": [
+     "tall box",
+     "organiser"
+    ],
+    "false": 6,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      0,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 7,
+    "missed": [
+     "blue pen"
+    ],
+    "false": 3,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      7,
+      8
+     ]
+    },
+    "objects": [
+     7,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 2,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 6,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 9,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "yoloe_26s_free": {
+  "time_ms": 298.3054264992097,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 11,
+    "missed": [
+     "orange ball"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      6,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 11,
+    "missed": [
+     "orange ball"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      5,
+      5
+     ],
+     "near": [
+      6,
+      7
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 8,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      8,
+      8
+     ]
+    },
+    "objects": [
+     8,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 7,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      3,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "yoloe_26s_words": {
+  "time_ms": 161.7120725005043,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 10,
+    "missed": [
+     "blue cube",
+     "screwdriver"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      5,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     7,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 9,
+    "missed": [
+     "blue cube",
+     "rope toy",
+     "orange ball"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      5
+     ],
+     "near": [
+      5,
+      7
+     ]
+    },
+    "objects": [
+     6,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 5,
+    "missed": [
+     "wooden pen",
+     "screwdriver",
+     "plastic bag"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      5,
+      8
+     ]
+    },
+    "objects": [
+     5,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 0,
+    "missed": [
+     "bowl"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      0,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver",
+     "blue cube"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      2,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     3,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "floor+fastsam_s": {
+  "time_ms": 615.4492079986085,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 11,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 2,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      6,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 8,
+    "missed": [
+     "sisal toy",
+     "blue cube",
+     "toy mouse",
+     "screwdriver"
+    ],
+    "false": 2,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 3,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      5
+     ],
+     "near": [
+      5,
+      7
+     ]
+    },
+    "objects": [
+     5,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 7,
+    "missed": [
+     "blue pen"
+    ],
+    "false": 2,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      7,
+      8
+     ]
+    },
+    "objects": [
+     7,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 2,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 3,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 2,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 6,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 8,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "floor+mobile_sam": {
+  "time_ms": 11588.875173000815,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 11,
+    "missed": [
+     "orange ball"
+    ],
+    "false": 7,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      6,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 8,
+    "missed": [
+     "blue cube",
+     "toy mouse",
+     "red cube",
+     "screwdriver"
+    ],
+    "false": 6,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 4,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      5
+     ],
+     "near": [
+      4,
+      7
+     ]
+    },
+    "objects": [
+     5,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 7,
+    "missed": [
+     "blue pen"
+    ],
+    "false": 3,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      7,
+      8
+     ]
+    },
+    "objects": [
+     7,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 4,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 3,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 7,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 6,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 7,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 10,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "floor+yoloe_26s_free": {
+  "time_ms": 421.21593899946674,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 11,
+    "missed": [
+     "orange ball"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      6,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 11,
+    "missed": [
+     "orange ball"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      5,
+      5
+     ],
+     "near": [
+      6,
+      7
+     ]
+    },
+    "objects": [
+     8,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 8,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      8,
+      8
+     ]
+    },
+    "objects": [
+     8,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 7,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      3,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ },
+ "floor+yoloe_26s_words": {
+  "time_ms": 334.55075099982423,
+  "scenes": {
+   "floor_objects_scene": {
+    "found": 10,
+    "missed": [
+     "blue cube",
+     "screwdriver"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 1,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      5,
+      6
+     ],
+     "near": [
+      5,
+      6
+     ]
+    },
+    "objects": [
+     7,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "touching_scene": {
+    "found": 10,
+    "missed": [
+     "blue cube",
+     "orange ball"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 2,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      4,
+      5
+     ],
+     "near": [
+      6,
+      7
+     ]
+    },
+    "objects": [
+     7,
+     9
+    ],
+    "containers": [
+     3,
+     3
+    ]
+   },
+   "container_scene": {
+    "found": 2,
+    "missed": [
+     "organiser"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      1,
+      2
+     ],
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     2,
+     3
+    ]
+   },
+   "flat_scene": {
+    "found": 7,
+    "missed": [
+     "plastic bag"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 1,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      7,
+      8
+     ]
+    },
+    "objects": [
+     7,
+     8
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "closed_box_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "wall_scene": {
+    "found": 1,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 2,
+    "cut": 2,
+    "by_distance": {
+     "near": [
+      1,
+      1
+     ]
+    },
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "empty_scene": {
+    "found": 0,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 0,
+    "by_distance": {},
+    "objects": [
+     0,
+     0
+    ],
+    "containers": [
+     0,
+     0
+    ]
+   },
+   "views_1_scene": {
+    "found": 6,
+    "missed": [],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 2,
+    "by_distance": {
+     "middle": [
+      2,
+      2
+     ],
+     "near": [
+      4,
+      4
+     ]
+    },
+    "objects": [
+     5,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   },
+   "views_2_scene": {
+    "found": 6,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 0,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 0,
+    "cut": 1,
+    "by_distance": {
+     "middle": [
+      3,
+      4
+     ],
+     "far": [
+      1,
+      1
+     ],
+     "near": [
+      2,
+      2
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     2,
+     2
+    ]
+   },
+   "views_3_scene": {
+    "found": 5,
+    "missed": [
+     "screwdriver"
+    ],
+    "false": 1,
+    "double": 0,
+    "wrong": 0,
+    "closed_noted": 0,
+    "merged": 0,
+    "open_wrong": [],
+    "cut_found": 1,
+    "cut": 3,
+    "by_distance": {
+     "middle": [
+      2,
+      3
+     ],
+     "near": [
+      3,
+      3
+     ]
+    },
+    "objects": [
+     4,
+     5
+    ],
+    "containers": [
+     1,
+     1
+    ]
+   }
+  }
+ }
+}

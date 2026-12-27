@@ -7,3 +7,4 @@ __pycache__/
 *.egg-info/
 data/robot_model/
 node_modules/
+reports/truth_check/

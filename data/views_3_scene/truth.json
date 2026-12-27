@@ -1,0 +1,16 @@
+{"checked_by_user": true, "things": [
+  {"name": "organiser", "kind": "container", "outline": [[186, 0], [334, 0], [333, 81], [194, 79], [188, 24]], "open": true, "cut_off": true},
+  {"name": "bowl", "kind": "container", "outline": [[238, 91], [248, 83], [278, 81], [308, 83], [317, 92], [312, 110], [298, 115], [260, 115], [243, 105]], "open": true},
+  {"name": "small box, closed", "kind": "container", "outline": [[389, 72], [416, 64], [486, 74], [476, 130], [459, 140], [385, 121]], "open": false},
+  {"name": "tall box", "kind": "container", "outline": [[489, 61], [600, 58], [639, 65], [639, 245], [590, 250], [473, 163]], "open": true, "cut_off": true},
+  {"name": "tube", "kind": "object", "outline": [[355, 95], [370, 89], [387, 86], [387, 97], [360, 98]], "hidden_partly": true},
+  {"name": "screwdriver", "kind": "object", "outline": [[310, 154], [340, 155], [345, 158], [378, 160], [378, 163], [345, 162], [340, 164], [310, 162]]},
+  {"name": "fish", "kind": "object", "outline": [[202, 145], [218, 138], [234, 142], [236, 152], [230, 156], [218, 151]]},
+  {"name": "remote control", "kind": "object", "outline": [[175, 170], [192, 165], [216, 171], [246, 185], [246, 193], [236, 199], [224, 196]]},
+  {"name": "blue cube", "kind": "object", "outline": [[395, 205], [406, 200], [421, 206], [419, 221], [409, 229], [394, 223]]},
+  {"name": "green cube", "kind": "object", "outline": [[22, 318], [58, 307], [65, 328], [63, 347], [29, 356], [21, 334]]},
+  {"name": "dresser", "kind": "ignore", "outline": [[96, 0], [186, 0], [188, 24], [192, 64], [108, 62], [94, 24]]},
+  {"name": "dresser right", "kind": "ignore", "outline": [[334, 0], [396, 0], [396, 28], [388, 66], [370, 66], [334, 60]]},
+  {"name": "couch", "kind": "ignore", "outline": [[396, 0], [639, 0], [639, 65], [600, 58], [489, 61], [486, 74], [448, 68], [444, 54], [396, 32]]},
+  {"name": "background left", "kind": "ignore", "outline": [[0, 0], [96, 0], [94, 50], [0, 64]]}
+]}
