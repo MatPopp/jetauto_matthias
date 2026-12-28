@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
+from jetauto_panel.grip import grip_object as go
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
 from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, AnnotationStore
 from jetauto_panel.navigation.map_files import Refused
@@ -212,6 +213,7 @@ class World:
         self.really, self.at, self.pulses = really, (0.0, 0.0, 0.0), np.array(IMAGING, float)
         self.high = 100                        # mm, the container really
         self.avoided, self.driven_with, self.travelled = [], [], 0
+        self.gone, self.beside, self.problem = False, [], ''
         self.log, self.pixels, self.result, self.on_drive = [], {}, {}, lambda pose: True
         test = self
 
@@ -255,7 +257,7 @@ class World:
         self.grip = types.SimpleNamespace(
             held=None, hovering=None, busy=threading.Lock(), config={'imaging_pose': IMAGING}, mover=self.mover,
             travel=self.travel, run=self.run, halt=lambda: self.log.append('halt'),
-            go_imaging=self.go_imaging, find_grips=lambda: None, plans=['plan'], select=types.SimpleNamespace(value=None),
+            go_imaging=self.go_imaging, find_grips=self.find_grips, plans=[], select=types.SimpleNamespace(value=None),
             grip=self.take, status=types.SimpleNamespace(object=''),
             node=types.SimpleNamespace(get_logger=lambda: types.SimpleNamespace(info=lambda text: None)))
         class Click:
@@ -286,14 +288,21 @@ class World:
     def go_imaging(self):
         self.pulses = np.array(IMAGING, float)
 
-    def object_at(self, grip, camera, point, max_mm):
-        """Where it looks for it, and what is really there."""
+    def find_grips(self):
+        """What is really there: the thing, and self.beside (m from the thing's place in the map)."""
+        places = [(self.thing.x + dx, self.thing.y + dy) for dx, dy in [self.really] * (not self.gone) + self.beside]
+        self.grip.plans = [types.SimpleNamespace(grip={'object_index': i}, top=(*ic.to_base([p], self.at)[0], -50.0),
+                                                 problem=self.problem) for i, p in enumerate(places)]
+
+    def look_up(self, grip, camera, point):
+        """An image from above, 1 mm per pixel, with the point in the middle."""
         self.looked = point
-        x, y = self.thing.x + self.really[0], self.thing.y + self.really[1]
-        there = ic.to_base([(x, y)], self.at)[0]
-        if math.dist(there, point[:2]) > max_mm:
-            raise Refused('Nothing found at the clicked spot')
-        return 0
+        labels = np.zeros((600, 600), np.uint16)
+        for i, plan in enumerate(grip.plans):
+            column, row = (int(round(300 + plan.top[k] - point[k])) for k in (0, 1))
+            if 10 <= row < 590 and 10 <= column < 590:
+                labels[row - 10:row + 10, column - 10:column + 10] = i + 1
+        return labels, (300, 300), {i: 1.0 for i in range(len(grip.plans))}
 
     def take(self):
         self.log.append(menu.GRIP)
@@ -346,7 +355,7 @@ class World:
                                      abort=lambda: state.update(aborted=True), result=lambda: problem or 'fine')
 
     def go(self):
-        with mock.patch.object(ic, 'object_at', self.object_at):
+        with mock.patch.object(go, 'look_up', self.look_up):
             self.action.start(self.thing)
             self.action.thread.join(20)
         return self.action.text
@@ -372,9 +381,52 @@ class Chain(unittest.TestCase):
         self.assertIn(world.thing.id, world.store.markers)
 
     def test_the_object_is_not_there(self):
-        world = World(really=(0.1, 0.0))
-        self.assertIn('Nothing found', world.go())
+        world = World(really=(0.25, 0.0))
+        text = world.go()
+        self.assertIn('Nothing lies at the place of the object', text)
+        self.assertIn('no other object lies within 15 cm', text)
         self.assertEqual(world.log, [('drive', 'the object')])
+        self.assertEqual(list(world.store.markers), [world.box.id])
+        self.assertEqual(world.store.ignored, set())             # something new may be found there
+
+    def beside_it(self, *beside):
+        """Nothing at the place in the map, these things beside it, and an entry for the first of them."""
+        world = World()
+        world.gone, world.beside = True, list(beside)
+        x, y = world.thing.x + beside[0][0], world.thing.y + beside[0][1]
+        items = [marker(1, OBJECT, world.thing.x, world.thing.y), marker(3, OBJECT, x + 0.02, y),
+                 marker(2, CONTAINER, 2.5, 1.0, 0.30, 0.10)]
+        world.store.set_detections('search', items)
+        by_key = {m.key: m for m in world.store.markers.values()}
+        world.thing, world.box, world.other = by_key['1'], by_key['2'], by_key['3']
+        return world
+
+    def test_nothing_there_but_one_thing_beside_it(self):
+        world = self.beside_it((0.0, 0.11))
+        text = world.go()
+        self.assertIn('done. Nothing lies at the place', text)
+        self.assertIn('used instead, 10 cm away', text)
+        self.assertEqual(world.grip.select.value, 0)
+        self.assertEqual(list(world.store.markers), [world.box.id])            # both entries are gone
+
+    def test_the_thing_beside_it_stays_in_the_map_if_not_gripped(self):
+        world = self.beside_it((0.0, 0.11))
+        world.result[menu.GRIP] = 'too slippery'
+        self.assertIn('ended: too slippery', world.go())
+        self.assertEqual(set(world.store.markers), {world.box.id, world.other.id})
+
+    def test_two_pieces_are_one_thing_but_not_two_things(self):
+        self.assertIn('done.', self.beside_it((0.0, 0.10), (0.0, 0.13)).go())
+        world = self.beside_it((0.0, 0.10), (0.0, -0.10))
+        self.assertIn('2 other objects lie within 15 cm', world.go())
+        self.assertEqual(world.log, [('drive', 'the object')])
+        self.assertIn(world.other.id, world.store.markers)
+
+    def test_the_thing_beside_it_is_out_of_reach(self):
+        world = self.beside_it((0.0, 0.11))
+        world.problem = 'too far'
+        self.assertIn('cannot grip the object beside it', world.go())
+        self.assertNotIn(menu.GRIP, world.log)
 
     def test_does_not_drive_if_it_stands_there_already(self):
         world = World(thing=(0.23, 0.0))
@@ -409,7 +461,7 @@ class Chain(unittest.TestCase):
         for when in ('drive', 'grip'):
             world = World(thing=(1.5, 0.0) if when == 'drive' else (0.23, 0.0))
             world.nav.slow = 2.0
-            with mock.patch.object(ic, 'object_at', world.object_at):
+            with mock.patch.object(go, 'look_up', world.look_up):
                 world.action.start(world.thing)
                 end = time.monotonic() + 10
                 while not world.log and time.monotonic() < end:

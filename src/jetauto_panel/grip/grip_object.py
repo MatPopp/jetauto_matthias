@@ -25,53 +25,89 @@ from jetauto_panel.arm.mover import Refused
 from jetauto_panel.grip.action import Action
 
 MAX_DISTANCE = 30.0          # mm between the clicked spot and the object
+BESIDE = 150.0               # mm: if nothing is at the spot, an object this near to it may be meant
+ONE_THING = 40.0             # mm: pieces with smaller gaps between them are one object
 BACKGROUND_SHARE = 0.3       # of the image: a surface larger than that is not an object to choose
 
 
-def nearest_object(labels, pixel, mm_per_pixel, max_mm=MAX_DISTANCE):
-    """The object (index in `labels`: index + 1 per pixel, 0 = none) nearest to `pixel`.
+class NothingThere(Refused):
+    """The spot is in the image, but there is no object at it."""
+
+
+def distances(labels, pixel, mm_per_pixel):
+    """{index: mm from `pixel` to that object}. labels: index + 1 per pixel, 0 = none.
 
     Surfaces that fill more than BACKGROUND_SHARE of the image are left out.
-    mm_per_pixel: {index: mm per pixel at that object} or a number. Returns (index, distance in mm) of the nearest
-    one, or (None, None) if there is no object at all; the caller compares the distance with max_mm.
+    mm_per_pixel: {index: mm per pixel at that object} or a number.
     """
     # The floor or a table is found as an "object" too. It fills the image and would be "at" every clicked spot
     background = np.nonzero(np.bincount(labels.ravel()) > BACKGROUND_SHARE * labels.size)[0]
     labels = np.where(np.isin(labels, background), 0, labels)
     rows, cols = np.nonzero(labels)
-    if not len(rows):
-        return None, None
     d = np.hypot(cols - pixel[0], rows - pixel[1])
-    best_index, best = None, None
+    found = {}
     for index in np.unique(labels[rows, cols]):
         mine = labels[rows, cols] == index
         scale = mm_per_pixel.get(int(index) - 1, 1.0) if isinstance(mm_per_pixel, dict) else mm_per_pixel
-        distance = float(d[mine].min()) * scale
-        if best is None or distance < best:
-            best_index, best = int(index) - 1, distance
-    return best_index, best
+        found[int(index) - 1] = float(d[mine].min()) * scale
+    return found
 
 
-def object_at(grip, follower, point, max_mm=MAX_DISTANCE):
-    """Index (in grip.plans) of the object at `point` (base_link) in the newest image of the grip widget."""
-    scene = grip.scene
-    labels = cv2.imread(os.path.join(scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
+def nearest_object(labels, pixel, mm_per_pixel):
+    """(index, distance in mm) of the object nearest to `pixel`, (None, None) if there is none. See distances()."""
+    return min(distances(labels, pixel, mm_per_pixel).items(), key=lambda f: f[1], default=(None, None))
+
+
+def look_up(grip, follower, point):
+    """What distances() needs to know about `point` (base_link) in the newest image of the grip widget."""
+    labels = cv2.imread(os.path.join(grip.scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
     if labels is None:
         raise Refused('The grip suggestion gave no object image (is grip/suggestion_node.py up to date?)')
     pixel = geo.project(point, grip.image_pulses, follower.K)
     if pixel is None:
         raise Refused('The clicked spot is behind the camera')
-    scale = {p.grip['object_index']: p.grip['depth'] / scene['fx'] for p in grip.plans}
+    return labels, pixel, {p.grip['object_index']: p.grip['depth'] / grip.scene['fx'] for p in grip.plans}
+
+
+def object_at(grip, follower, point, max_mm=MAX_DISTANCE):
+    """Index (in grip.plans) of the object at `point` (base_link) in the newest image of the grip widget."""
+    labels, pixel, scale = look_up(grip, follower, point)
+    in_image = 0 <= pixel[0] < labels.shape[1] and 0 <= pixel[1] < labels.shape[0]
+    Problem = NothingThere if in_image else Refused
     found, distance = nearest_object(labels, pixel, scale)
     if found is None:
-        raise Refused('No object in the image')
+        raise Problem('No object in the image')
     if distance > max_mm:
-        raise Refused(f'Nothing found at the clicked spot: the nearest object is {distance / 10:.0f} cm away '
+        raise Problem(f'Nothing found at the clicked spot: the nearest object is {distance / 10:.0f} cm away '
                       f'(more than {max_mm / 10:.0f} cm)')
     for i, plan in enumerate(grip.plans):
         if plan.grip['object_index'] == found:
             return i
     raise Refused('The object at the clicked spot has no grip')
+
+
+def only_one_near(grip, follower, point):
+    """(index in grip.plans, mm from `point`) of the only object near it, for when there is none at it. Raises Refused if
+    there is none, more than one, or the arm cannot reach it from here."""
+    labels, pixel, scale = look_up(grip, follower, point)
+    near = {i: d for i, d in distances(labels, pixel, scale).items() if d <= BESIDE}
+    if not near:
+        raise Refused(f'no other object lies within {BESIDE / 10:.0f} cm')
+    grown = np.zeros(labels.shape, np.uint8)
+    usual = float(np.median(list(scale.values()))) if scale else 1.0
+    for i in near:                                      # grown by half the gap: pieces of one thing then touch
+        radius = max(1, round(ONE_THING / 2 / scale.get(i, usual)))
+        disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+        grown |= cv2.dilate((labels == i + 1).astype(np.uint8), disc)
+    things = cv2.connectedComponents(grown)[0] - 1
+    if things > 1:
+        raise Refused(f'{things} other objects lie within {BESIDE / 10:.0f} cm, it is not clear which one is meant')
+    plans = [(near[p.grip['object_index']], i) for i, p in enumerate(grip.plans)
+             if p.grip['object_index'] in near and not p.problem]
+    if not plans:
+        raise Refused('the arm cannot grip the object beside it from here')
+    distance, index = min(plans)
+    return index, distance
 
 
 class GripObject(Action):

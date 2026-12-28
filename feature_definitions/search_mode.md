@@ -15,6 +15,8 @@ estimated shape, each thing once. Naming things (classification) comes later.
 | Driving | By hand. Search mode is a switch and never moves the robot |
 | A thing is gone (its place clearly seen empty several times) | Removed. Markers placed by hand are never removed |
 | Closed boxes, furniture, too wide or unclear things | Not noted |
+| Shorter than 10 mm (its long side), or more than 20 mm below the floor | Not noted, and dropped from older maps when the search starts |
+| Nearer than 25 cm to the robot's middle, as under the camera in the imaging position | Noted if at least 5 mm high: lower there are floor joints, stains and what the gripper holds |
 
 ## Steps
 
@@ -43,7 +45,9 @@ the depth camera for position, size and "open at the top".
 - [x] accepted
 
 What: many sightings of one thing become one entry with a growing outline. Entries appear after 3 sightings and disappear
-when their place is seen empty 5 times in a row, near enough and with nothing in front of it. Without ROS, tested on saved and
+when their place is seen empty 5 times in a row, near enough and with nothing in front of it. The search looks at 2 images per
+second, so that takes about 1.5 s and 2.5 s. An outline that cannot be
+classified keeps an entry only where it stands out from the floor: the network sometimes outlines the whole floor. Without ROS, tested on saved and
 simulated scenes (`search/memory.py`).
 
 The robot's position is some cm off, which moves everything in an image in the same way. If three or more things fit known ones

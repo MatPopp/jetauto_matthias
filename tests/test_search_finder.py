@@ -8,7 +8,7 @@ import numpy as np
 
 from helpers import IMAGING, K, render_solids
 from jetauto_panel.grip.suggestion import load_scene
-from jetauto_panel.search.finder import CONTAINER, OBJECT, describe, find_things
+from jetauto_panel.search.finder import CONTAINER, OBJECT, describe, find_things, junk
 from jetauto_panel.search.floor import FAR, NoFloor, View
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'data')
@@ -81,8 +81,37 @@ class Simulated(unittest.TestCase):
         self.assertEqual(noted(walls(900, 1150, -150, 150, 400)), [])
 
 
+class Junk(unittest.TestCase):
+    def test_flecks_and_wrong_depth_readings(self):
+        self.assertEqual([junk(long, height) for long, height in ((9, 5), (10, 5), (40, -60), (40, -10))],
+                         ['too small', '', 'below the floor', ''])
+
+    def test_below_the_floor_is_not_noted(self):
+        depth = np.round(render_solids(LOOKING, []))
+        view = View(depth, K, LOOKING)
+        mask = np.zeros(depth.shape, bool)
+        mask[195:210, 310:330] = True
+        self.assertEqual(describe(mask, view, in_color=True).kind, OBJECT)
+        view.height[mask] = -60.0
+        find = describe(mask, view, in_color=True)
+        self.assertEqual((find.kind, find.why), (None, 'below the floor'))
+
+
 class SavedScenes(unittest.TestCase):
     """With the outlines drawn by hand: is every thing taken for what it is?"""
+
+    def test_no_real_thing_is_junk(self):
+        count = 0
+        for name, view, things in scenes():
+            for thing in things:
+                if thing['kind'] == 'ignore':
+                    continue
+                mask = np.zeros(view.depth.shape, np.uint8)
+                cv2.fillPoly(mask, [np.array(thing['outline'])], 1)
+                find = describe(mask > 0, view, in_color=True, loose=True)
+                count += 1
+                self.assertNotIn(find.why, ('too small', 'below the floor'), f'{name}: {thing["name"]}')
+        self.assertGreater(count, 15)
 
     def test_open_or_closed(self):
         count = 0

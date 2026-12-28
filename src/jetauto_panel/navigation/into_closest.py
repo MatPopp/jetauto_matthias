@@ -20,17 +20,18 @@ import cv2
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
+from jetauto_panel.arm.mover import Refused as ArmRefused
 from jetauto_panel.drive.approach import GOAL
 from jetauto_panel.drive.takeover import JOYSTICK
 from jetauto_panel.grip.container import Rim
-from jetauto_panel.grip.grip_object import object_at
+from jetauto_panel.grip.grip_object import NothingThere, object_at, only_one_near
 from jetauto_panel.grip.put_into import HELD_THINGS, LOWER
 from jetauto_panel.navigation.annotations import CONTAINER, OBJECT
 from jetauto_panel.navigation.map_cleaner import paint
 from jetauto_panel.navigation.map_files import Refused
 from jetauto_panel.search.finder import find_things
 from jetauto_panel.search.floor import NoFloor, View
-from jetauto_panel.search.memory import to_base
+from jetauto_panel.search.memory import to_base, to_map
 from jetauto_panel.tracking import menu
 
 NAME = 'Put into closest container'
@@ -57,6 +58,7 @@ FRONT_OFF = 150.0            # mm between where the front should be and where it
 SAME_HEIGHT = 50.0           # mm between the height of the container in the map and that of the rim: else it is another one
 OFF = 250.0                  # mm between the place of the container in the map and where the camera sees it
 OFF_OBJECT = 60.0            # mm: the same for the object, nearest to where it should be
+ITS_ENTRY = 0.06             # m between an object that was gripped instead and the entry in the map that is taken for it
 MAX_ERROR = 40.0             # pixels, as arm/looker.py
 # Servos 1 - 4 while it drives to the container and looks for its rim, but for where the camera points: the arm is drawn back,
 # so that the camera is high and far enough from the container, and the gripper hardly farther ahead than the robot
@@ -304,7 +306,7 @@ class IntoClosest:
         self.cancelled, self.reason = threading.Event(), ''
         self.thread = None
         self.text, self.doing = '', lambda: ''
-        self.note = ''                         # that it is not the closest container
+        self.note = ''                         # what went differently: another object or container
         self.last_pose = None                  # of "Move to pose" when this ended
 
     # ------------------------------------------------------------------ for the user interface
@@ -354,8 +356,7 @@ class IntoClosest:
 
     def run(self, thing):
         try:
-            self.take(thing)
-            self.put(thing)
+            self.put(self.take(thing))
             self.text = f'done.{self.note}'
         except Ended:
             self.text = f'stopped ({self.reason}).' + self.still_held() + self.note
@@ -370,24 +371,42 @@ class IntoClosest:
         return ' The object is still in the gripper.' if self.grip.held is not None else ''
 
     def take(self, thing):
+        """Returns what it has gripped: the thing, or the one that lies beside its place if there is nothing."""
         self.check_containers(thing)
         thing = self.go_to(thing, 'the object')
         self.text = 'gripping the object.'
-        self.with_the_arm(menu.GRIP, lambda: self.grip_it(thing))
+        gripped = [thing]
+        self.with_the_arm(menu.GRIP, lambda: self.grip_it(gripped))
         if self.grip.held is None:
             raise Refused(str(self.grip.status.object).rstrip('.') or 'not gripped')
-        self.store.forget_marker(thing.id)
+        self.store.forget_marker(gripped[0].id)
+        return gripped[0]
 
-    def grip_it(self, thing):
-        """Runs as an action of the arm."""
-        grip = self.grip
+    def grip_it(self, gripped):
+        """Runs as an action of the arm. gripped: [the object], replaced if another one is taken."""
+        grip, thing = self.grip, gripped[0]
         grip.go_imaging()
         grip.find_grips()
-        if not grip.plans:
-            raise Refused('No object was found in the image')
         point = (*self.in_base(thing)[0], geo.FLOOR_Z + thing.height * 500.0)
-        grip.select.value = object_at(grip, self.click, point, OFF_OBJECT)
+        try:
+            index = object_at(grip, self.click, point, OFF_OBJECT)
+        except NothingThere:
+            self.store.forget_marker(thing.id)
+            gone = 'Nothing lies at the place of the object, it was taken out of the map'
+            try:
+                index, away = only_one_near(grip, self.click, point)
+            except ArmRefused as e:
+                raise Refused(f'{gone}; {e}')
+            gripped[0] = self.entry_at(grip.plans[index].top, thing)
+            self.note += f' {gone}; the only other one near it was used instead, {away / 10:.0f} cm away.'
+        grip.select.value = index
         grip.grip()
+
+    def entry_at(self, top, instead_of):
+        """The entry of the map for the object with this top (base_link, mm). Without one: a marker that is not in the map."""
+        x, y = map(float, to_map([top[:2]], self.robot())[0])
+        markers = [m for m in self.markers() if m.kind == OBJECT and distance_to(m, (x, y)) < ITS_ENTRY]
+        return min(markers, key=lambda m: distance_to(m, (x, y)), default=replace(instead_of, x=x, y=y))
 
     def put(self, thing):
         box, tried, why = None, set(), 'there is no container in the map any more'
@@ -400,7 +419,8 @@ class IntoClosest:
             except Unreachable as e:
                 tried.add(left[0].id)
                 why = str(e) if len(tried) == 1 else f'none of the containers can be reached, the last one: {e}'
-                self.not_the_closest(str(e))
+                if len(tried) == 1:
+                    self.not_the_closest(str(e))
         self.grip.node.get_logger().info(f'{NAME}: into the container at x {box.x:.2f} m, y {box.y:.2f} m, {box.height * 100:.0f} cm high. '
                                          'The robot is at x {:.2f} m, y {:.2f} m, {:.2f} rad'.format(*self.robot()))
         pixel = self.look_for(box)
@@ -430,9 +450,8 @@ class IntoClosest:
         return f'there is no free place to stand before {name} that can be reached without driving over something'
 
     def not_the_closest(self, why):
-        if not self.note:
-            self.note = f' The closest container could not be used: {why}.'
-            self.grip.node.get_logger().info(f'{NAME}:{self.note}')
+        self.note += f' The closest container could not be used: {why}.'
+        self.grip.node.get_logger().info(f'{NAME}:{self.note}')
 
     def room(self):
         if self.source.map_msg is None:

@@ -41,7 +41,7 @@ from jetauto_panel.search.search_link import KEPT, KNOWN_TOPIC, STATE_TOPIC
 MAP, ODOM, BASE = 'map', 'odom', 'base_footprint'        # as in navigation/map_source.py
 OBJECTS_TOPIC = '/jetauto_panel/map_objects'
 SOURCE = 'search'
-PERIOD = 1.0                 # s from image to image
+PERIOD = 0.5                 # s from image to image
 SAME_TIME = 0.05             # s between color and depth image
 TOLD = 1.0                   # s, a shorter wait is not worth telling
 FASTEST, TURNING = 0.3, 0.35  # m/s, rad/s: faster than this, image and position do not fit well enough

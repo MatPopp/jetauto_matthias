@@ -17,6 +17,9 @@ map that a container can be reached from the object, else it does not start to g
    out if it stands there already. The arm goes to the imaging position at the same time, not to the travel pose.
 2. In the imaging position, "Find grips", and the object nearest to its place in the map (6 cm at most) is
    gripped. The object then leaves the map.
+   Nothing within 6 cm: the entry is wrong and is taken out of the map (the search may find something new there). If exactly
+   one object lies within 15 cm of the spot, that one is gripped instead, its own entry leaves the map, and the line above the map
+   says so. Pieces less than 4 cm apart count as one object. None, several, or one out of reach: it ends and says so.
 3. "Move to pose" to a place 40 to 54 cm before the edge of the container, whichever is the shortest way. Left out if it stands
    38 to 68 cm before it, facing it. Nearer, the camera would be less than 20 cm from a high container and see no depth.
    While it drives there, the arm is not in the travel pose but in the one that points the camera at the rim from that place,
@@ -53,5 +56,8 @@ The line above the map says what it is doing and how it ended.
 | Two containers | The one closer to the object |
 | The closer one shut in by other things | The other one, and the line above the map says why |
 | Every container shut in | It says so and does not grip |
+| Take the object away by hand, then start at once | It says that nothing lies there, the marker is gone |
+| The same with one other object 10 cm beside the spot | It takes that one and says so, both markers are gone |
+| The same with two others, more than 4 cm apart | It grips neither and says so |
 | STOP while driving, and while it carries the object | It stops, the object stays in the gripper |
 | Another toy between robot and object | It drives around it or stops with the reason |

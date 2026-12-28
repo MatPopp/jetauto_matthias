@@ -18,13 +18,13 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from jetauto_panel.search.finder import CONTAINER, OBJECT
+from jetauto_panel.search.finder import CONTAINER, OBJECT, RAISED, RAISED_PER_MM, junk
 
 SEEN = 3                     # sightings until a thing is noted
 EMPTY = 5                    # times its place has to be seen empty in a row until it is forgotten
 OFF, OFF_PER_M = 0.06, 0.06  # m, the same thing may be seen this far away from its place, more at a distance
 CLEAR = {OBJECT: 1.3, CONTAINER: 1.8}        # m, from further away a missing thing says nothing
-ON_ROBOT = 0.25              # m, what is nearer to the robot's middle is held in the gripper, or the gripper itself
+NEAR, LOWEST = 0.25, 5.0     # m from the robot's middle; mm: what is lower there is a floor joint, a stain or held in the gripper
 HIDDEN = 60.0                # mm, something is this much in front of the place
 FLOOR = 15.0                 # mm above the floor: still floor
 SIDES = 8                    # directions from which a container is looked at, the best view of each counts
@@ -125,6 +125,8 @@ class Memory:
         """Goes on with what is known: objects as search_node.py sends them. New entries get ids from next_id on."""
         self.entries, self.next_id = [], max([next_id] + [int(o['id']) + 1 for o in objects])
         for o in objects:
+            if junk(1000 * max(o['size']), 1000 * o['height']):       # from an older map
+                continue
             s = Sighting(o['kind'], np.array([o['x'], o['y']], float), np.array(o['outline'], float), tuple(o['size']),
                          o['height'], 1.0, 0.0, True)
             self.entries.append(Entry(int(o['id']), s.kind, s.center, s.outline, s.size, s.height, seen=SEEN,
@@ -156,10 +158,14 @@ class Memory:
                 pairs[i] = entry
         matched = {id(e) for e in pairs.values()}
         something = np.zeros(view.depth.shape, bool)
+        # The network also outlines the floor, a carpet or a whole room: that does not fill the place of a thing
+        with np.errstate(invalid='ignore'):
+            floor = view.valid & (view.height < np.maximum(RAISED, RAISED_PER_MM * view.distance))
         for f in finds:
-            # The network also outlines the floor, a carpet or a whole room: that does not fill the place of a thing
-            if f.kind or f.why in ('closed', 'unclear'):
+            if f.kind and not self._flat_and_near(f):
                 something |= f.mask
+            elif f.kind or f.why in ('closed', 'unclear'):
+                something |= f.mask & ~floor
         for entry in self.entries:
             if id(entry) not in matched and self._place_is_empty(entry, view, pose, something):
                 entry.empty += 1
@@ -167,8 +173,12 @@ class Memory:
         self._join(matched)
 
     @staticmethod
-    def _sighting(find, pose):
-        if find.distance < ON_ROBOT * 1000 or len(find.outline) < 3:
+    def _flat_and_near(find):
+        return find.distance < NEAR * 1000 and find.height < LOWEST
+
+    @classmethod
+    def _sighting(cls, find, pose):
+        if cls._flat_and_near(find) or len(find.outline) < 3:
             return None
         center, outline = to_map([find.center], pose)[0], to_map(find.outline, pose)
         side = math.atan2(pose[1] - center[1], pose[0] - center[0])
@@ -246,7 +256,7 @@ class Memory:
     def _place_is_empty(entry, view, pose, something):
         """True if the floor is seen where the thing was: in the image, near enough and with nothing in front of it."""
         center = to_base([entry.center], pose)[0]
-        if not ON_ROBOT < np.hypot(*center) / 1000 < CLEAR[entry.kind]:
+        if np.hypot(*center) / 1000 > CLEAR[entry.kind]:
             return False
         middle = entry.outline.mean(0)
         points = np.vstack([entry.center, entry.outline * 0.7 + middle * 0.3, entry.outline * 0.35 + middle * 0.65])

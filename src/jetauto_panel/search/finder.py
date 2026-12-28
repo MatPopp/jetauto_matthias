@@ -30,6 +30,8 @@ MIN_PIXELS = 25
 GRIPPABLE = 70.0         # narrow side of an object: 57 mm fit into the gripper, one image is not that exact,
 BLUR = 0.02              # and less with every mm beyond 500 mm
 LONGEST = 300.0
+SHORTEST = 10.0          # a shorter one is a fleck
+BELOW_FLOOR = -20.0      # lower is a wrong depth reading
 OBJECT_TOP = 120.0
 RIM = 25.0               # a lower rim is none
 NARROWEST, WIDEST = 80.0, 700.0
@@ -55,6 +57,11 @@ class Find:
     score: float = 1.0
     label: str = ''
     extra: dict = field(default_factory=dict)
+
+
+def junk(long, height):
+    """Why something of this size (mm) cannot be a thing, '' if it can."""
+    return 'too small' if long < SHORTEST else 'below the floor' if height < BELOW_FLOOR else ''
 
 
 def _raised(view):
@@ -249,6 +256,8 @@ def describe(mask, view, score=1.0, label='', expected=None, in_color=False, loo
         find.why = 'too high'
     elif long > WIDEST:
         find.why = 'too large'
+    elif junk(long, find.height):
+        find.why = junk(long, find.height)
     else:
         core = cv2.erode(mask.astype(np.uint8), np.ones((5, 5), np.uint8), borderType=cv2.BORDER_CONSTANT,
                          borderValue=0) > 0 if loose else mask

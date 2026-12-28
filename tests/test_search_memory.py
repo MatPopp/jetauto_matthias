@@ -68,6 +68,63 @@ class Drive(unittest.TestCase):
         look(memory, [B, C, cube(1000, 50)], times=EMPTY)
         self.assertEqual(len(memory.noted()), 3)
 
+    def test_under_the_camera_in_the_imaging_position(self):
+        """A cube 22 cm before the robot's middle was not noted, and one that was gone stayed in the map there."""
+        view = load_view(os.path.join(DATA, 'near_object_scene'))
+        finds = find_things(view)
+        memory = Memory()
+        for _ in range(SEEN):
+            memory.update(finds, view, (0.0, 0.0, 0.0))
+        cube_, = memory.noted()
+        self.assertLess(np.hypot(*(cube_.center - [0.225, -0.006])), 0.01)
+        # an entry beside the cube, where nothing is
+        ghost = Entry(9, OBJECT, cube_.center + [0.0, 0.07], cube_.outline + [0.0, 0.07], cube_.size, cube_.height, seen=9)
+        ghost.recent = list(cube_.recent)
+        memory.entries.append(ghost)
+        for _ in range(EMPTY):
+            memory.update(finds, view, (0.0, 0.0, 0.0))
+        self.assertEqual(memory.noted(), [cube_])
+
+    def test_an_outline_of_the_floor_does_not_keep_a_thing(self):
+        """The cube was taken away, but the network had outlined the whole floor as one unclear thing."""
+        folder = os.path.join(DATA, 'taken_away_scene')
+        view = load_view(folder)
+        with open(os.path.join(folder, 'pose.json')) as f:
+            pose = json.load(f)['map']
+        pose = pose['x'], pose['y'], pose['yaw']
+        center = np.array([0.509, 0.040])
+        outline = center + 0.014 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+        whole = Find(None, view.valid, (407.0, 24.0), [], (618.0, 440.0), 1.0, 408.0, why='unclear', label='courtyard')
+
+        def left(find):
+            memory = Memory()
+            entry = Entry(9, OBJECT, center, outline, (0.028, 0.027), 0.032, seen=9)
+            entry.recent = [Sighting(OBJECT, center, outline, (0.028, 0.027), 0.032, 0.3, 0.0, True)]
+            memory.entries = [entry]
+            for _ in range(EMPTY):
+                memory.update([find], view, pose)
+            return len(memory.noted())
+        self.assertEqual(left(whole), 0)
+        view.height[view.valid] += 12.0                         # but something low and unclear that does lie there
+        self.assertEqual(left(whole), 1)
+
+    def test_flat_marks_near_the_robot_are_not_noted(self):
+        view = load_view(os.path.join(DATA, 'near_object_scene'))
+        mark, = [f for f in find_things(view) if f.kind == OBJECT]
+        memory = Memory()
+        for _ in range(SEEN):
+            memory.update([replace(mark, height=1.0)], view, (0.0, 0.0, 0.0))
+        self.assertEqual(memory.noted(), [])
+
+    def test_junk_of_an_older_map_is_dropped(self):
+        def item(number, long, height):
+            return dict(id=str(number), kind=OBJECT, x=number, y=0.0, outline=[[number, 0], [number, 0.01], [number + 0.01, 0]],
+                        size=[long, 0.005], height=height)
+        memory = Memory()
+        memory.load([item(1, 0.009, 0.005), item(2, 0.03, -0.06), item(3, 0.03, 0.01)], next_id=9)
+        self.assertEqual([e.id for e in memory.entries], [3])
+        self.assertEqual(memory.next_id, 9)
+
     def test_one_bad_view_does_not_change_what_is_in_the_map(self):
         memory = Memory()
         memory.load([dict(id='8', kind=CONTAINER, x=0.7, y=0.0, outline=[[0.5, -0.2], [0.9, -0.2], [0.9, 0.2], [0.5, 0.2]],
