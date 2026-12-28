@@ -123,6 +123,7 @@ class AnnotationStore:
         self.areas, self.markers = {}, {}                                 # id -> Area, id -> Marker
         self.ignored = set()                   # (source, key) of detections the user has deleted
         self.deleted = {}                      # the same -> Marker, while the detector still sees it
+        self.tidied = None                     # id of the area that is being tidied, not saved
         self.replaced = 0                      # changes when the drawings are those of another map
         self.next_id = 1
         if self.folder is not None and self.path(CURRENT).exists():
@@ -271,6 +272,12 @@ class AnnotationStore:
         with self.lock:
             if self.areas.pop(area_id, None) is not None:
                 self._changed()
+
+    def show_tidied(self, area_id):
+        """Which area "Tidy area" works on, None: none."""
+        with self.lock:
+            self.tidied = area_id
+            self.revision += 1
 
     def add_marker(self, kind, x, y, label=''):
         if kind not in (CONTAINER, OBJECT):

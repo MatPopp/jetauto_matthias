@@ -7,6 +7,9 @@ position, and the object nearest to its place in the map is gripped. "Move to po
 the container is looked for in the depth image, because its place in the map is a few cm off, and "Put into / behind" is
 started at the pixel where it is seen, as if somebody had clicked there.
 
+"Tidy area" (navigation/tidy.py) uses the same parts one by one: start(), carry() with what is held already, set_down() on the
+floor and look_out(). `outcome` says how the newest one ended.
+
 It ends at the first thing that does not work, with STOP, "Stop" beside the map, a touched joystick or keyboard driving. An
 object that was gripped then stays in the gripper.
 """
@@ -25,8 +28,9 @@ from jetauto_panel.drive.approach import GOAL
 from jetauto_panel.drive.takeover import JOYSTICK
 from jetauto_panel.grip.container import Rim
 from jetauto_panel.grip.grip_object import NothingThere, object_at, only_one_near
+from jetauto_panel.grip.plan import plan_place
 from jetauto_panel.grip.put_into import HELD_THINGS, LOWER
-from jetauto_panel.navigation.annotations import CONTAINER, OBJECT
+from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, Marker
 from jetauto_panel.navigation.map_cleaner import paint
 from jetauto_panel.navigation.map_files import Refused
 from jetauto_panel.search.finder import find_things
@@ -66,11 +70,17 @@ LOOKING = 500, 600, 120, 250
 # m: if the rim is not seen, the container may be higher than the map says (seen: 23 cm, noted as 17): the camera looks for
 # a rim this much higher
 HIGHER = 0.0, 0.06, 0.12
+OTHER_SIDE = math.radians(45)       # so far around the container it goes for a second try from another side
+DONE, NOT_GRIPPED, NOT_PUT, STOPPED, PAUSED = 'done', 'not gripped', 'not put', 'stopped', 'paused'       # outcome
 AIMED = 40.0                 # servo steps: so near to that it need not move again to look
 
 
 class Ended(Exception):
     """Stopped by the user."""
+
+
+class Paused(Exception):
+    """hold_off() gave a reason not to go on now."""
 
 
 class Unreachable(Refused):
@@ -264,9 +274,9 @@ def in_front(room, robot, marker, others=()):
         and room.clear(robot[:2], edge) and (marker.kind != CONTAINER or last_bit_free(room, robot, marker, others))
 
 
-def place_to_stand(room, robot, marker, others):
+def place_to_stand(room, robot, marker, others, not_from=None):
     """(x, y, yaw) before the marker, facing it, or None. others: markers it must not stand on or drive over,
-    except those it stands at now."""
+    except those it stands at now. not_from: (x, y), it has to be another side of the marker than there."""
     everything, others = others, [m for m in others if not beside(robot, m)]
     best, cost, ways = None, math.inf, Ways(room, robot, others)
     sides = cv2.minAreaRect(np.array(marker.outline, np.float32))[2] if marker.kind == CONTAINER and marker.outline else None
@@ -277,6 +287,9 @@ def place_to_stand(room, robot, marker, others):
     now = math.dist(robot[:2], (marker.x, marker.y)) - edge_of(marker, towards_robot)
     if near <= now <= far:                                      # it only has to turn
         places.append((towards_robot, now))
+    if not_from is not None:
+        there = math.atan2(not_from[1] - marker.y, not_from[0] - marker.x)
+        places = [p for p in places if abs(math.remainder(p[0] - there, math.tau)) >= OTHER_SIDE]
     for direction, distance in places:                          # from the marker to the robot
         c, s = math.cos(direction), math.sin(direction)
         edge = edge_of(marker, direction)
@@ -307,6 +320,11 @@ class IntoClosest:
         self.thread = None
         self.text, self.doing = '', lambda: ''
         self.note = ''                         # what went differently: another object or container
+        self.outcome = ''                      # of the newest one: DONE, NOT_GRIPPED, NOT_PUT, STOPPED or PAUSED
+        self.gripped = None                    # marker of what it has gripped
+        self.box, self.stood = None, None      # the container that was tried last, and from where. None: none could be reached
+        self.hold_off = lambda: ''             # why it must not go on driving now
+        self.spot_driver = None                # drives while the arm works (drive/spot_driver.py)
         self.last_pose = None                  # of "Move to pose" when this ended
 
     # ------------------------------------------------------------------ for the user interface
@@ -317,8 +335,6 @@ class IntoClosest:
 
     def start(self, marker):
         """marker: the object. Raises Refused if it cannot start."""
-        if self.running:
-            raise Refused(f'"{NAME}" is running already')
         if self.grip.held is not None:
             raise Refused('There is an object in the gripper, put it down first')
         if self.mapping.mode == '3D' and self.mapping.state != 'idle':
@@ -327,12 +343,36 @@ class IntoClosest:
             raise Refused('That is not an object')
         if not containers_near(self.markers(), marker):
             raise Refused('There is no container in the map')
+        self.launch(lambda: self.put(self.take(marker)))
+
+    def carry(self, thing, skip=(), not_from=None):
+        """Only the second half, with what is held already. thing: its marker, skip: ids of containers not to try,
+        not_from: (id of the only container to try, (x, y) where the robot stood the last time)."""
+        self.needs_something_held()
+        self.launch(lambda: self.put(thing, skip, not_from))
+
+    def set_down(self, x, y):
+        """Drives to this place of the map and puts what is held on the floor there."""
+        self.needs_something_held()
+        self.launch(lambda: self.put_on_floor(Marker(0, OBJECT, x, y)))
+
+    def needs_something_held(self):
+        if self.grip.held is None:
+            raise Refused('There is nothing in the gripper')
+
+    def look_out(self, place, arm):
+        """Drives to the place (x, y, yaw), the arm (servos 1 - 5) is held as wanted there."""
+        self.launch(lambda: self.drive('the place to look from', place, arm, self.markers()))
+
+    def launch(self, work):
+        if self.running:
+            raise Refused(f'"{NAME}" is running already')
         self.nav.check(None)
         if self.grip.busy.locked():
             raise Refused('The arm is busy')
         self.cancelled.clear()
-        self.text, self.doing, self.note = 'starting ...', lambda: '', ''
-        self.thread = threading.Thread(target=self.run, args=(marker,), daemon=True)
+        self.text, self.doing, self.note, self.outcome = 'starting ...', lambda: '', '', ''
+        self.thread = threading.Thread(target=self.run, args=(work,), daemon=True)
         self.thread.start()
 
     def stop(self, reason='stopped', wait=False):
@@ -354,15 +394,21 @@ class IntoClosest:
 
     # ------------------------------------------------------------------ the chain
 
-    def run(self, thing):
+    def run(self, work):
+        outcome = NOT_GRIPPED
         try:
-            self.put(self.take(thing))
-            self.text = f'done.{self.note}'
+            work()
+            outcome, self.text = DONE, f'done.{self.note}'
+        except Paused as e:
+            outcome, self.text = PAUSED, f'interrupted: {e}.' + self.still_held() + self.note
         except Ended:
+            outcome = STOPPED
             self.text = f'stopped ({self.reason}).' + self.still_held() + self.note
         except Exception as e:
             self.text = f'ended: {str(e) or type(e).__name__}.' + self.still_held() + self.note
+            outcome = NOT_GRIPPED if self.grip.held is None else NOT_PUT
         finally:
+            self.outcome = outcome
             self.nav.avoid([])
             self.last_pose = self.nav.pose
             self.grip.node.get_logger().info(f'{NAME}: {self.text}')
@@ -379,8 +425,9 @@ class IntoClosest:
         self.with_the_arm(menu.GRIP, lambda: self.grip_it(gripped))
         if self.grip.held is None:
             raise Refused(str(self.grip.status.object).rstrip('.') or 'not gripped')
-        self.store.forget_marker(gripped[0].id)
-        return gripped[0]
+        self.gripped = gripped[0]
+        self.store.forget_marker(self.gripped.id)
+        return self.gripped
 
     def grip_it(self, gripped):
         """Runs as an action of the arm. gripped: [the object], replaced if another one is taken."""
@@ -408,19 +455,45 @@ class IntoClosest:
         markers = [m for m in self.markers() if m.kind == OBJECT and distance_to(m, (x, y)) < ITS_ENTRY]
         return min(markers, key=lambda m: distance_to(m, (x, y)), default=replace(instead_of, x=x, y=y))
 
-    def put(self, thing):
-        box, tried, why = None, set(), 'there is no container in the map any more'
+    def put_on_floor(self, place):
+        """place: a marker that is not in the map."""
+        self.go_to(place, 'a free place')
+        self.text = 'putting it down.'
+        grip = self.grip
+
+        def put_down():
+            grip.mover.start()
+            if not grip.is_holding():
+                raise Refused(f'nothing to put down: {grip.empty_reason}')
+            xy = self.in_base(place)[0]
+            plan = plan_place(grip.held, np.array(xy), grip.config['correction_mm'], wrist=grip.mover.arm[4])
+            if plan.problem:
+                raise Refused(plan.problem)
+            grip.set_down(plan)
+            grip.go_imaging()                  # the search sees it there
+        self.with_the_arm(menu.PUT_NOW, put_down)
+
+    def put(self, thing, skip=(), not_from=None):
+        """skip, not_from: see carry()."""
+        box, tried, why = None, set(skip), 'there is no container in the map any more'
+        self.box = self.stood = None
         while box is None:
             left = [m for m in containers_near(self.markers(), thing) if m.id not in tried]
+            if not_from is not None:
+                left = [m for m in left if m.id == not_from[0]]
             if not left:
                 raise Refused(why)
+            self.box = left[0]
             try:
-                box = self.go_to(left[0], 'the container')
+                box = self.go_to(left[0], 'the container', None if not_from is None else not_from[1])
             except Unreachable as e:
+                self.box = None
                 tried.add(left[0].id)
-                why = str(e) if len(tried) == 1 else f'none of the containers can be reached, the last one: {e}'
-                if len(tried) == 1:
+                first = len(tried) == len(skip) + 1
+                why = str(e) if first else f'none of the containers can be reached, the last one: {e}'
+                if first and not_from is None:
                     self.not_the_closest(str(e))
+        self.box, self.stood = box, self.robot()[:2]
         self.grip.node.get_logger().info(f'{NAME}: into the container at x {box.x:.2f} m, y {box.y:.2f} m, {box.height * 100:.0f} cm high. '
                                          'The robot is at x {:.2f} m, y {:.2f} m, {:.2f} rad'.format(*self.robot()))
         pixel = self.look_for(box)
@@ -461,6 +534,9 @@ class IntoClosest:
     def check(self):
         if self.cancelled.is_set():
             raise Ended
+        why = self.hold_off()
+        if why:
+            raise Paused(why)
 
     def markers(self):
         with self.store.lock:
@@ -468,6 +544,8 @@ class IntoClosest:
 
     def now(self, marker):
         """The marker as it is in the map now: the search corrects places."""
+        if marker.id == 0:                     # set_down()
+            return marker
         for m in self.markers():
             if m.id == marker.id:
                 return m
@@ -481,16 +559,30 @@ class IntoClosest:
 
     # ------------------------------------------------------------------ driving
 
-    def go_to(self, marker, name):
+    def go_to(self, marker, name, not_from=None):
+        """not_from: as in place_to_stand()."""
         self.check()
         self.wait_for_the_arm()                # a drive that has just ended gives it back
         room, marker = self.room(), self.now(marker)
         others = [m for m in self.markers() if m.id != marker.id]
-        if in_front(room, self.robot(), marker, others):
+        if not_from is None and in_front(room, self.robot(), marker, others):
             return marker
-        place = place_to_stand(room, self.robot(), marker, others)
+        place = place_to_stand(room, self.robot(), marker, others, not_from)
         if place is None:
             raise Unreachable(self.no_place(name))
+        # The arm goes at once to where it is needed there
+        arm = self.looking_at(marker, place) if marker.kind == CONTAINER else self.grip.config['imaging_pose']
+        self.drive(name, place, arm, others)
+        marker = self.now(marker)
+        if not self.nav.arrived and (JOYSTICK in self.nav.text or not in_front(room, self.robot(), marker, others)):
+            no_way = any(text in self.nav.text for text in NO_WAY)
+            raise (Unreachable if no_way else Refused)(self.nav.text)
+        return marker
+
+    def drive(self, name, place, arm, others):
+        """"Move to pose" to the place (x, y, yaw). It has ended then, see self.nav.arrived. others: markers to drive around."""
+        self.check()
+        self.wait_for_the_arm()
         avoid = [m for m in others if not beside(self.robot(), m)]
         self.nav.avoid([outline_of(m) for m in avoid])
         self.grip.node.get_logger().info(
@@ -499,8 +591,7 @@ class IntoClosest:
         pose = types.SimpleNamespace(name=name, x=place[0], y=place[1], yaw=place[2])
         self.text, self.doing = f'driving to {name}.', self.nav.left_text
         try:
-            # The arm goes at once to where it is needed there
-            self.nav.move(pose, self.looking_at(marker, place) if marker.kind == CONTAINER else self.grip.config['imaging_pose'])
+            self.nav.move(pose, arm)
             while self.nav.running and self.nav.pose is pose:
                 self.check()
                 if time.monotonic() - begin > GRACE:
@@ -515,11 +606,6 @@ class IntoClosest:
         self.check()
         if self.nav.pose is not pose:
             raise Refused('another drive was started')
-        marker = self.now(marker)
-        if not self.nav.arrived and (JOYSTICK in self.nav.text or not in_front(room, self.robot(), marker, others)):
-            no_way = any(text in self.nav.text for text in NO_WAY)
-            raise (Unreachable if no_way else Refused)(self.nav.text)
-        return marker
 
     def check_way(self, name, things):
         """Should Nav2 want to drive over one of them all the same: raises Unreachable."""
@@ -595,15 +681,23 @@ class IntoClosest:
         self.check()
         if not self.grip.run(name, work):
             raise Refused('the arm is busy')
-        self.doing = lambda: str(self.grip.status.object)
+        self.doing, why = lambda: str(self.grip.status.object), ''
         while not done.wait(self.PERIOD):
-            if self.cancelled.is_set():
+            why = why or self.why_not_drive()
+            if self.cancelled.is_set() or why:
                 self.grip.halt()
         self.doing = lambda: ''
         self.wait_for_the_arm()
-        self.check()
+        if self.cancelled.is_set():
+            raise Ended
+        if problem and why:
+            raise Paused(why)
         if problem:
             raise problem[0]
+
+    def why_not_drive(self):
+        """A reason to end what drives while the arm works. An arm movement alone is finished."""
+        return self.hold_off() if self.spot_driver is not None and self.spot_driver.driving else ''
 
     def newest_depth(self, seconds=3.0):
         """One that was taken after the arm has come to rest."""
@@ -671,10 +765,11 @@ class IntoClosest:
         job = self.actions(name, self.size(), pixel)
         clicks = self.click.clicks
         self.doing = job.text
-        aborted = False
+        aborted, why = False, ''
         try:
             while job.running():
-                if self.cancelled.is_set() and not aborted:
+                why = why or self.why_not_drive()
+                if (self.cancelled.is_set() or why) and not aborted:
                     aborted = True
                     job.abort()
                 time.sleep(self.PERIOD)
@@ -682,7 +777,10 @@ class IntoClosest:
             self.doing = lambda: ''
             # an aborted one that had not started yet has counted up itself
             self.click.end_following(self.click.clicks if aborted else clicks)
-        self.check()
+        if self.cancelled.is_set():
+            raise Ended
+        if why and self.grip.held is not None:
+            raise Paused(why)
         if job.taken_over():
             raise Refused(JOYSTICK)
         return str(job.result())

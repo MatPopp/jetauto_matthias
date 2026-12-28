@@ -22,6 +22,7 @@ from jetauto_panel.drive import approach as ap
 from jetauto_panel.drive.approach_driver import ApproachDriver
 from jetauto_panel.drive.keyboard_actions import KeyboardActions
 from jetauto_panel.drive.keyboard_mode import KeyboardMode
+from jetauto_panel.drive.page_alive import PageAlive, PageLine, alive_route
 from jetauto_panel.drive.spot_driver import SpotDriver
 from jetauto_panel.grip.plan import arm_and_object
 from jetauto_panel.grip.planner import Planner
@@ -47,6 +48,7 @@ from jetauto_panel.navigation.nav_driver import NavDriver
 from jetauto_panel.navigation.nav_services import NavServices
 from jetauto_panel.navigation.route_drawing import RouteDrawing
 from jetauto_panel.navigation.slam_client import SlamClient
+from jetauto_panel.navigation.tidy import NAME as TIDY, Tidy
 from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.run_log import RunLog
@@ -223,7 +225,7 @@ class RobotApp:
             arm_locked_for_driving=lambda: self.mapping.mode == '3D' and self.mapping.state != IDLE,
             busy_driving=lambda: driver.running,
             # a "Move to pose" drive ends, and its arm is free, before the keys take over
-            before=lambda: (self.into_closest.stop('keyboard control', wait=True),
+            before=lambda: (self.tidy.stop('keyboard control', wait=True), self.into_closest.stop('keyboard control', wait=True),
                             self.nav_driver.stop('keyboard control', wait=True), looker.stop('keyboard control')),
             floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand,
             actions=actions,
@@ -260,11 +262,17 @@ class RobotApp:
         # "Put into closest container" on an object of the map (feature_definitions/put_into_closest.md)
         self.into_closest = IntoClosest(self.annotations, self.map_source, self.nav_driver, self.grip_widget,
                                         self.click_target_widget, actions, self.mapping)
-        self.grip_widget.on_stop.append(lambda: (self.into_closest.stop('STOP'), self.nav_driver.stop('STOP')))
+        self.into_closest.spot_driver = spot_driver
+        # "Tidy area" (feature_definitions/tidy_area.md). It drives only while a page is open
+        self.page_alive = PageAlive()
+        self.tidy = Tidy(self.into_closest, self.annotations, start_search=self.search_for_tidying,
+                         no_page=self.page_alive.problem, broken=lambda: self.board_watch.text,
+                         touched=lambda: self.drive_widget.touched_at)
+        self.grip_widget.on_stop.append(lambda: (self.tidy.stop('STOP'), self.into_closest.stop('STOP'), self.nav_driver.stop('STOP')))
 
         self.app = pn.serve({'/': self.page},
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
-                            allow_websocket_origin=["*"], show=False, extra_patterns=[keyboard_route(self.keyboard)])
+                            allow_websocket_origin=["*"], show=False, extra_patterns=[keyboard_route(self.keyboard), alive_route(self.page_alive)])
 
     def find_in_map(self, stored, thorough=False):
         """The robot's place (x, y, yaw) in a stored map, from what the lidar sees now; None if it is not sure."""
@@ -284,12 +292,31 @@ class RobotApp:
         turned = math.acos(max(-1.0, min(1.0, float(after[:2, 0] @ before[:2, 0]))))
         return found.pose if moved < 0.05 and turned < math.radians(5) else None      # it was driven meanwhile
 
+    def search_for_tidying(self):
+        """Switches the search on. Returns why not."""
+        why = self.why_no_search()
+        if not why and not self.search.on:
+            self.search.start()
+        return why
+
+    def put_into_closest(self, marker):
+        if self.tidy.running:
+            raise Refused(f'"{TIDY}" is running, stop it first')
+        self.into_closest.start(marker)
+
+    def driving_text(self):
+        """The line above the map, '' if "Move to pose" has more to say."""
+        return self.tidy.status() or self.into_closest.status()
+
     def move_to_pose(self, pose):
+        if self.tidy.running:
+            raise Refused(f'"{TIDY}" is running, stop it first')
         if self.into_closest.running:
             raise Refused(f'"{INTO_CLOSEST}" is running, stop it first')
         self.nav_driver.move(pose)
 
     def stop_driving(self):
+        self.tidy.stop()
         self.into_closest.stop()
         self.nav_driver.stop()
 
@@ -330,8 +357,8 @@ class RobotApp:
         map_2d = MapWidget(self.map_source, fill=True, shown=lambda: slides.selected == 2).start()
         map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
         editor = MapEditor(map_2d, self.annotations, move=self.move_to_pose, stop=self.stop_driving,
-                           files=False, put_away=self.into_closest.start).start()
-        route = RouteDrawing(map_2d.plot, self.nav_driver, self.into_closest.status).start()
+                           files=False, put_away=self.put_into_closest, tidy=self.tidy.start).start()
+        route = RouteDrawing(map_2d.plot, self.nav_driver, self.driving_text).start()
         small_map = MapWidget(self.map_source, width=230, height=170, preview=True).start()
         MapDrawings(small_map.plot, self.annotations, small=True).start()
         depth = pn.Column(depth_keyboard.panel(), self.click_target_widget.depth_panel(), sizing_mode='stretch_width')
@@ -354,7 +381,7 @@ class RobotApp:
         slides.param.watch(choose, 'selected')
         slides.side = [self.drive_widget.panel(), cameras, maps]
 
-        top = pn.Row(stop_button, self.stop_app_button, self.board_alert, sizing_mode='stretch_width')
+        top = pn.Row(stop_button, self.stop_app_button, self.board_alert, PageLine(), sizing_mode='stretch_width')
         return pn.Column(top, slides, sizing_mode='stretch_width')
 
     @staticmethod
@@ -370,6 +397,7 @@ class RobotApp:
         self.run_log.close()
         self.board_watch.stop()
         self.keyboard.stop('the panel ends')
+        self.tidy.stop('the panel ends')
         self.into_closest.stop('the panel ends')
         self.nav_driver.close()
         self.search.stop()                   # needs a moment, close() below waits for it

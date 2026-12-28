@@ -36,6 +36,7 @@ class DriveWidget:
         self.lin_dec = lin_dec
         self.ang_dec = ang_dec
         self.paused = False       # an automatic drive publishes the speeds: publish nothing from here
+        self.touched_at = 0.0     # when a joystick was last touched
         self.interrupt = None     # called when the user touches a joystick while paused: ends the automatic drive
 
         self.build_panel()
@@ -68,9 +69,11 @@ class DriveWidget:
             rot_dict = json.loads(self.rotate_joystick.value)
 
             clamp = lambda v: max(-1.0, min(1.0, v))
+            touched = max(abs(float(lin_dict["x"])), abs(float(lin_dict["y"])), abs(float(rot_dict["x"]))) > 10
+            if touched:
+                self.touched_at = time.monotonic()
             if self.paused:
-                touched = max(abs(float(lin_dict["x"])), abs(float(lin_dict["y"])), abs(float(rot_dict["x"])))
-                if self.interrupt and touched > 10:
+                if self.interrupt and touched:
                     self.interrupt()
                 return
             self.node.publish_velocity(

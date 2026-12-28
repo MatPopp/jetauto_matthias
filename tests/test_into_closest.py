@@ -214,6 +214,7 @@ class World:
         self.high = 100                        # mm, the container really
         self.avoided, self.driven_with, self.travelled = [], [], 0
         self.gone, self.beside, self.problem = False, [], ''
+        self.put_at = []                       # where on the floor, m in the map
         self.log, self.pixels, self.result, self.on_drive = [], {}, {}, lambda pose: True
         test = self
 
@@ -258,7 +259,7 @@ class World:
             held=None, hovering=None, busy=threading.Lock(), config={'imaging_pose': IMAGING}, mover=self.mover,
             travel=self.travel, run=self.run, halt=lambda: self.log.append('halt'),
             go_imaging=self.go_imaging, find_grips=self.find_grips, plans=[], select=types.SimpleNamespace(value=None),
-            grip=self.take, status=types.SimpleNamespace(object=''),
+            grip=self.take, is_holding=lambda: self.grip.held is not None, empty_reason='', set_down=self.set_down, status=types.SimpleNamespace(object=''),
             node=types.SimpleNamespace(get_logger=lambda: types.SimpleNamespace(info=lambda text: None)))
         class Click:
             clicks, followed = 0, []
@@ -315,6 +316,11 @@ class World:
             raise Refused(self.result[menu.GRIP])
         self.grip.held = object()
 
+    def set_down(self, plan):
+        self.log.append(menu.PUT_NOW)
+        self.put_at.append(tuple(ic.to_map([plan], self.at)[0]))
+        self.grip.held = None
+
     def travel(self, pose, opening=None, exact=False):
         self.travelled += opening is not None
         self.pulses = self.mover.arm = np.array(pose, float)
@@ -359,6 +365,11 @@ class World:
             self.action.start(self.thing)
             self.action.thread.join(20)
         return self.action.text
+
+
+class Plan(tuple):
+    """x, y of plan_place()."""
+    problem = ''
 
 
 class Chain(unittest.TestCase):
@@ -585,6 +596,66 @@ class Chain(unittest.TestCase):
         world.on_drive = drive
         self.assertIn(ic.JOYSTICK, world.go())
         self.assertEqual(world.log.count(('drive', 'the container')), 1)
+
+    def test_from_another_side(self):
+        world = World()
+        world.result[menu.PUT_INTO] = 'The rim is too high'
+        world.go()
+        self.assertEqual((world.action.outcome, world.action.box.id), (ic.NOT_PUT, world.box.id))
+        first = world.action.stood
+        world.result.clear()
+        world.action.carry(world.thing, not_from=(world.box.id, first))
+        world.action.thread.join(20)
+        self.assertEqual((world.action.outcome, world.action.text), (ic.DONE, 'done.'))
+        a, b = (math.atan2(p[1] - world.box.y, p[0] - world.box.x) for p in (first, world.at))
+        self.assertGreaterEqual(abs(math.remainder(a - b, math.tau)), ic.OTHER_SIDE - 0.01)
+
+    def test_no_container_left_to_try(self):
+        world = World()
+        world.result[menu.PUT_INTO] = 'The rim is too high'
+        world.go()
+        world.action.carry(world.thing, skip=(world.box.id,))
+        world.action.thread.join(20)
+        self.assertEqual((world.action.outcome, world.action.box), (ic.NOT_PUT, None))
+
+    def test_on_the_floor(self):
+        world = World()
+        with self.assertRaises(Refused):
+            world.action.set_down(1.0, -1.0)                    # nothing is held
+        world.grip.held = object()
+        world.grip.config['correction_mm'] = (0, 0, 0)
+        with mock.patch.object(ic, 'plan_place', lambda held, xy, *a, **k: Plan(xy)):
+            world.action.set_down(1.0, -1.0)
+            world.action.thread.join(20)
+        self.assertEqual((world.action.outcome, world.action.text), (ic.DONE, 'done.'))
+        self.assertLess(math.dist(world.put_at[0], (1.0, -1.0)), 0.02)
+
+    def hold_off(self, world, when):
+        """The page is gone as soon as when() is true. Returns the outcome."""
+        world.action.hold_off = lambda: 'no page' if when() else ''
+        world.go()
+        return world.action.outcome
+
+    def test_pauses_while_driving(self):
+        world = World()
+        world.nav.slow = 1.0
+        self.assertEqual(self.hold_off(world, lambda: world.nav.running), ic.PAUSED)
+        self.assertFalse(world.nav.running)
+        self.assertEqual(world.log, [('drive', 'the object')])
+
+    def test_finishes_the_grip_before_it_pauses(self):
+        world = World()
+        self.assertEqual(self.hold_off(world, lambda: menu.GRIP in world.log), ic.PAUSED)
+        self.assertEqual(world.log, [('drive', 'the object'), menu.GRIP])
+        self.assertIsNotNone(world.grip.held)
+        self.assertNotIn(world.thing.id, world.store.markers)
+        self.assertEqual(world.action.gripped.id, world.thing.id)
+
+    def test_pauses_a_drive_of_the_arm_action(self):
+        world = World()
+        world.action.spot_driver = types.SimpleNamespace(driving=True)
+        self.assertEqual(self.hold_off(world, lambda: menu.PUT_INTO in world.log), ic.PAUSED)
+        self.assertIsNotNone(world.grip.held)
 
     def test_refused(self):
         def full(world):

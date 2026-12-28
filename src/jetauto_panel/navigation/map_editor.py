@@ -17,7 +17,7 @@ from jetauto_panel.navigation.map_source import MAP
 
 SELECT, ADD_POSE, RECTANGLE, FREE_HAND = 'Select', 'Add pose', 'Rectangle', 'Free-hand'
 MODES = {SELECT: 'select', ADD_POSE: 'pose', RECTANGLE: 'rect', FREE_HAND: 'free'}      # as the browser knows them
-AREA, AREA_CHOSEN = '#7b3fb0', '#ff8c00'
+AREA, AREA_CHOSEN, AREA_TIDIED = '#7b3fb0', '#ff8c00', '#2a9d4b'
 # kind of a marker -> shape, size in pixels, colour
 DOT = 5                        # pixels, the middle of a marker whose outline is drawn: visible from afar, too
 MARKERS = {CONTAINER: ('square', 16, '#a0622d'), OBJECT: ('circle', 11, '#d6248c')}
@@ -236,10 +236,10 @@ class MapDrawings:
         data = dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[])
         for area in areas.values():
             xs, ys = [p[0] for p in area.points], [p[1] for p in area.points]
-            chosen = area.id == selected
+            chosen, tidied = area.id == selected, area.id == self.store.tidied
             for key, value in (('id', area.id), ('name', area.name), ('size', area.size()), ('xs', xs), ('ys', ys),
-                               ('x', min(xs)), ('y', max(ys)), ('color', AREA_CHOSEN if chosen else AREA),
-                               ('width', 3 if chosen else 1)):
+                               ('x', min(xs)), ('y', max(ys)), ('color', AREA_TIDIED if tidied else AREA_CHOSEN if chosen else AREA),
+                               ('width', 6 if tidied else 3 if chosen else 1)):
                 data[key].append(value)
         self.areas.data = data
 
@@ -270,12 +270,13 @@ class MapDrawings:
 class MapEditor:
     PERIOD_MS = 300
 
-    def __init__(self, map_widget, store, move=None, stop=None, files=True, put_away=None):
+    def __init__(self, map_widget, store, move=None, stop=None, files=True, put_away=None, tidy=None):
         """move(pose): drives there, raises Refused if not. None: "Move to pose" is shown but cannot be used.
         put_away(marker): puts that object into the closest container, raises Refused if not. None: as with move.
+        tidy(area): puts everything in that area away until it is stopped, the same.
         files: with "Save as" and "Open". Not in the panel, there the drawings are saved with the map."""
         self.map, self.store, self.move, self.stop = map_widget, store, move, stop
-        self.put_away = put_away
+        self.put_away, self.tidy = put_away, tidy
         self.selected = None               # id of a pose, an area or a marker
         self.shown = None                  # (revision, selected) on the screen
         self.filling = False               # the pose list is being filled: what it selects then is not a choice
@@ -314,7 +315,7 @@ class MapEditor:
                         *marker_items]
         rename = MenuItem(label='Rename area', action=CustomJS(
             args=dict(near=near, areas=self.areas, renamed=self.renamed), code=RENAME))
-        area_items = [rename, item('Delete area', 'delete', key='area'), *here('area')]
+        area_items = [item('Tidy area', 'tidy', key='area', disabled=tidy is None), rename, item('Delete area', 'delete', key='area'), *here('area')]
 
         def new_item(label, action, **kwargs):
             return MenuItem(label=label, action=CustomJS(args=dict(request=self.request, near=near, action=action),
@@ -472,6 +473,11 @@ class MapEditor:
             self.selected = area.id
             if action == 'delete':
                 self.store.delete_area(area.id)
+            elif action == 'tidy' and self.tidy is not None:
+                try:
+                    self.tidy(area)
+                except Refused as e:
+                    self.message.object = f'{e}.'
         marker = self.store.markers.get(pose_id)
         if marker is not None:
             self.selected = marker.id

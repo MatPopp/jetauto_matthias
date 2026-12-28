@@ -120,6 +120,23 @@ class Editor(unittest.TestCase):
         self.editor.handle('put_away', thing.id)
         self.assertIn('no container', self.editor.message.object)
 
+    def test_tidy_area(self):
+        asked = []
+        area = self.store.add_area('rect', [(0, 0), (2, 2)])
+        self.editor.tidy = asked.append
+        self.editor.handle('tidy', area.id)
+        self.assertEqual(asked, [area])
+        thin = self.editor.areas.data['width']
+        self.store.show_tidied(area.id)
+        self.editor.update()
+        self.assertGreater(self.editor.areas.data['width'], thin)
+
+        def refuse(area):
+            raise Refused('There is no container in the map')
+        self.editor.tidy = refuse
+        self.editor.handle('tidy', area.id)
+        self.assertIn('no container', self.editor.message.object)
+
     def test_tap(self):
         pose = self.store.add_pose(1, 1, math.pi / 2)
         self.editor.tap(1.02, 1.3)                     # on the arrow, above its start
