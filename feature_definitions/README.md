@@ -23,5 +23,6 @@ Every definition has the same structure:
 | [map_memory.md](map_memory.md): the panel goes on with the map it had when it last ran | done, accepted |
 | [move_to_pose.md](move_to_pose.md): the robot drives to a pose arrow of the 2D map | in progress, steps 1 to 3 of 4 accepted |
 | [search_mode.md](search_mode.md): find objects and containers while driving, and note them in the 2D map | implemented |
+| [put_into_closest.md](put_into_closest.md): an object of the 2D map is fetched and put into the closest container | in progress, worked for some objects |
 
 States: idea, planned, in progress (with the step), implemented.

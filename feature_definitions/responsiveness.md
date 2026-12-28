@@ -41,6 +41,12 @@ itself and starts a new worker.
 | STOP during "Planning ..." | The action ends, nothing moves |
 | End of the panel | No worker process is left over |
 
+### Log of messages and response times
+
+`logs/panel.log` (`robot/run_log.py`): messages of the panel, warnings of all programs, every answer of the panel that took
+longer than 0.5 s, and a summary each minute. It takes 10 MB at most, the oldest part is deleted. Nothing is written with
+less than 1 GB free on the disk.
+
 ### Step 2: Find what else delays the app
 
 - [ ] accepted
@@ -61,7 +67,16 @@ sensor messages.
 What: the entries chosen in step 2, one by one, each with a before and after time. Also: programs on the robot that the
 app does not use are not running (`yolo_node` is switched off when the app starts, without changing the vendor software).
 
+Built and measured on 2026-12-28, panel running and search on. Before: processor 92 % busy, search 3.3 cores, panel 0.7,
+`self_driving` 0.7, `yolo_node` 0.16. After: processor 56 % busy, search 0.67 cores, panel 0.83, depth colouring 0.09, both
+vendor programs off. Why the panel itself did not get less is open.
+
+- The object search calculates with one thread. On a saved scene 110 ms instead of 132 ms per floor fit, with 47 ms
+  instead of 349 ms of processor time and the same result.
+- `yolo_node` and `self_driving` are ended at every start of the panel (`robot/services.py`, `stop_unused`).
+- The depth picture is coloured in a process of its own (`robot/depth_colorizer.py`). It ends with the panel.
+
 | Action | Expected result |
 |---|---|
 | Each moved calculation | Same result as before, shorter time in the timing line |
-| Start of the panel with `yolo_node` running | `yolo_node` is off, the vendor's apps work as before after a restart of the robot |
+| Start of the panel with `yolo_node` and `self_driving` running | Both are off within about 10 s, the vendor's apps work as before after a restart of the robot |

@@ -52,7 +52,7 @@ def nearest_object(labels, pixel, mm_per_pixel, max_mm=MAX_DISTANCE):
     return best_index, best
 
 
-def object_at(grip, follower, point):
+def object_at(grip, follower, point, max_mm=MAX_DISTANCE):
     """Index (in grip.plans) of the object at `point` (base_link) in the newest image of the grip widget."""
     scene = grip.scene
     labels = cv2.imread(os.path.join(scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
@@ -65,9 +65,9 @@ def object_at(grip, follower, point):
     found, distance = nearest_object(labels, pixel, scale)
     if found is None:
         raise Refused('No object in the image')
-    if distance > MAX_DISTANCE:
+    if distance > max_mm:
         raise Refused(f'Nothing found at the clicked spot: the nearest object is {distance / 10:.0f} cm away '
-                      f'(more than {MAX_DISTANCE / 10:.0f} cm)')
+                      f'(more than {max_mm / 10:.0f} cm)')
     for i, plan in enumerate(grip.plans):
         if plan.grip['object_index'] == found:
             return i

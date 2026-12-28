@@ -31,7 +31,8 @@ class GripWidget:
     HELD = 10.0            # servo steps the gripper stays behind its command if something is between the fingers
     NUDGE = 2.0            # mm
 
-    def __init__(self, arm_node, joints_widget, config_file=CONFIG_FILE):
+    def __init__(self, arm_node, joints_widget, config_file=CONFIG_FILE, state_node=None):
+        """state_node: receives the speeds, default: arm_node."""
         self.node = arm_node
         self.joints = joints_widget
         self.mover = ArmMover(arm_node)
@@ -54,7 +55,7 @@ class GripWidget:
 
         self.capture_client = arm_node.create_client(Trigger, '/grip_suggestion/capture',
                                                      callback_group=arm_node.cb_group)
-        arm_node.create_subscription(Twist, '/controller/cmd_vel', self.cmd_vel_callback, 1)
+        (state_node or arm_node).create_subscription(Twist, '/controller/cmd_vel', self.cmd_vel_callback, 1)
         self.build_panel()
 
     def cmd_vel_callback(self, msg):
@@ -218,7 +219,7 @@ class GripWidget:
         if exact:
             self.mover.settle()
         else:       # only until it stands still, the exact place does not matter
-            self.mover.settle(tolerance=self.LOW_OFF, correct=False)
+            self.mover.settle(tolerance=self.LOW_OFF, correct=False, nudge=True)
 
     def go_imaging(self):
         self.hovering = None

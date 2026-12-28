@@ -133,7 +133,7 @@ class FakeArm:
     create_subscription = create_client
 
     def get_logger(self):
-        return types.SimpleNamespace(info=lambda text: None)
+        return types.SimpleNamespace(info=lambda text: None, warning=lambda text: None)
 
 
 class FakeJoints:

@@ -50,7 +50,7 @@ The ramps are calculated on the robot, so that network delays do not affect the 
 | Quantity | Maximum | Ramp |
 |---|---|---|
 | Driving | 0.27 m/s | 1 s to maximum, 0.5 s to standstill |
-| Turning (chassis) | 1.0 rad/s | same |
+| Turning (chassis) | 1.0 rad/s | same, but it starts and ends at 0.28 rad/s: slower does not turn the wheels |
 | Servo 1 | 60°/s | same |
 | Camera tilt | 45°/s | same |
 | Gripper | 300 servo steps/s | none (constant speed) |
@@ -162,8 +162,12 @@ the same height above the floor as at gripping.
 - The chassis keeps its last speed until a new command arrives. Motion therefore requires a continuously renewed
   command: the browser reports the held keys 20 times per second. Without a report for 0.3 s, robot and arm stop
   (lost Wi-Fi, closed laptop, crashed or frozen browser). After 2 s the mode ends.
+- The reports have a line of their own (`drive/keyboard_socket.py`), and the browser sends the next one only after the answer to
+  the last. On a busy robot there are fewer of them, but none is old. Before, up to a minute of them waited on 2026-12-28, and
+  the robot went on moving after the keys were released.
 - After such a stop, a key that is still held has no effect until it is pressed again.
-- A watchdog on the robot stops the chassis if the control loop stalls.
+- A watchdog on the robot stops the chassis if the control loop stalls for 0.25 s. It goes on when the loop is back, with the
+  speed starting from zero; after 2 s the keyboard control ends.
 - Further stop conditions: Space, Esc, loss of mouse capture, window or tab in the background, closed page, STOP,
   operation of a joystick or slider.
 - Only one browser page controls the robot at a time.

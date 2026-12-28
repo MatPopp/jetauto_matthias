@@ -3,7 +3,8 @@
 """Takes out of the map what the lidar looks through. A small process of its own:
 `python -m jetauto_panel.navigation.map_cleaner`.
 
-    /map (slam_toolbox) + /scan + tf -> /map_nav, for Nav2 and for the panel (which also saves it)
+    /map (slam_toolbox) + /scan + tf -> /map_nav, for the panel (which also saves it)
+    the same + /nav/things           -> /map_drive, for Nav2: with things that are too low for the lidar
 
 slam_toolbox counts how often a cell was ever occupied: what stood somewhere for a minute stays for minutes after it
 was taken away. Here a cell is free as soon as the lidar has looked through it a few times in a row, and occupied again
@@ -13,10 +14,12 @@ there keeps Nav2 from planning at all. Where the lidar does not look (behind, or
 Only for maps made from the lidar alone: with --keep the map is passed on as it is (3D mapping, its map also has what the
 camera saw below the lidar).
 """
+import json
 import math
 import sys
 from collections import deque
 
+import cv2
 import numpy as np
 
 from jetauto_panel.drive import approach as ap
@@ -28,6 +31,19 @@ SHORT = 0.10               # m: the last part of a beam clears nothing, the plac
 FARTHEST = 4.0             # m: farther nothing is cleared, a small error of the direction is large there
 NEAREST = 0.12             # m
 OCCUPIED = 50
+THINGS = 'nav/things'      # String: JSON list of outlines [[x, y], ...] in the map, m
+
+
+def paint(grid, resolution, origin, outlines):
+    """A copy of the occupancy grid (height, width) in which the outlines are occupied, too."""
+    grid = np.array(grid, np.int8)
+    if len(outlines):
+        painted = np.zeros(grid.shape, np.uint8)
+        for outline in outlines:
+            cells = np.floor((np.asarray(outline, float) - np.asarray(origin)) / resolution).astype(np.int32)
+            cv2.fillPoly(painted, [cells.reshape(-1, 1, 2)], 1)
+        grid[painted > 0] = 100
+    return grid
 
 
 class MapCleaner:
@@ -97,6 +113,7 @@ def main():
     from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
     from rclpy.time import Time
     from sensor_msgs.msg import LaserScan
+    from std_msgs.msg import String
     from tf2_ros import Buffer, TransformException, TransformListener
 
     keep = '--keep' in sys.argv[1:]
@@ -106,11 +123,30 @@ def main():
     TransformListener(buffer, node, spin_thread=False)
     kept = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     out = node.create_publisher(OccupancyGrid, 'map_nav', kept)
-    state = dict(map=None, new=False, cleaner=None, sent=None)
+    to_drive = node.create_publisher(OccupancyGrid, 'map_drive', kept)
+    state = dict(map=None, new=False, cleaner=None, sent=None, things=[], new_things=False)
     scans = deque(maxlen=3)          # not looked at yet
 
     def on_map(msg):
         state.update(map=msg, new=True)
+
+    def on_things(msg):
+        state.update(things=json.loads(msg.data), new_things=True)
+
+    def publish(msg, grid):
+        """grid: None if it is the same as before."""
+        origin = msg.info.origin.position.x, msg.info.origin.position.y
+        if grid is not None:
+            state['grid'] = grid
+            out.publish(copy_of(msg, grid))
+        if grid is not None or state['new_things']:
+            state['new_things'] = False
+            to_drive.publish(copy_of(msg, paint(state['grid'], msg.info.resolution, origin, state['things'])))
+
+    def copy_of(msg, grid):
+        copy = OccupancyGrid(header=msg.header, info=msg.info)
+        copy.data.frombytes(grid.tobytes())
+        return copy
 
     def place(frame, stamp):
         t = buffer.lookup_transform('map', frame, stamp).transform
@@ -140,25 +176,23 @@ def main():
         msg = state['map']
         if msg is None:
             return
+        info, new = msg.info, state['new']
+        grid = np.array(msg.data, np.int8).reshape(info.height, info.width)
         if keep:
-            if state['new']:
-                state['new'] = False
-                out.publish(msg)
+            state['new'] = False
+            publish(msg, grid if new else None)
             return
-        info = msg.info
         if state['cleaner'] is None or state['cleaner'].resolution != info.resolution:
             state['cleaner'] = MapCleaner(info.resolution)
         look()
-        grid = np.array(msg.data, np.int8).reshape(info.height, info.width)
         cleaned = state['cleaner'].clean(grid, (info.origin.position.x, info.origin.position.y))
         data = cleaned.tobytes()
-        if state['new'] or data != state['sent']:
-            state.update(new=False, sent=data)
-            copy = OccupancyGrid(header=msg.header, info=msg.info)
-            copy.data.frombytes(data)
-            out.publish(copy)
+        changed = new or data != state['sent']
+        state.update(new=False, sent=data)
+        publish(msg, cleaned if changed else None)
 
     node.create_subscription(OccupancyGrid, 'map', on_map, kept)
+    node.create_subscription(String, THINGS, on_things, kept)
     if not keep:
         node.create_subscription(LaserScan, 'scan', scans.append, qos_profile_sensor_data)
     node.create_timer(PERIOD, tick)

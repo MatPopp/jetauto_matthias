@@ -8,9 +8,10 @@ from jetauto_panel.tracking import menu
 
 
 class KeyboardWidget:
-    def __init__(self, mode, picture_url):
+    def __init__(self, mode, picture_url, socket=''):
+        """socket: drive/keyboard_socket.py, PATH if the web server has it."""
         self.mode = mode
-        self.view = KeyboardControl(src=picture_url, actions=list(menu.KEYBOARD_MENU), needs_object=list(menu.PUTS))
+        self.view = KeyboardControl(src=picture_url, socket=socket, actions=list(menu.KEYBOARD_MENU), needs_object=list(menu.PUTS))
         self.view.param.watch(self.on_report, 'report')
         self.sensitivity = pn.widgets.FloatSlider(name='Mouse sensitivity', start=0.2, end=3.0, step=0.1,
                                                   value=mode.sensitivity, width=250)

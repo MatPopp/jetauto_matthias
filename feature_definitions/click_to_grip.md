@@ -166,7 +166,7 @@ half of the distance is done. Notes (as built): "Move Here" in the menu; the red
 panel, a touch of a drive or arm joystick or slider, and a grip action all end it. It ends by itself when it has
 arrived (the arm gets 1.5 s to settle, then the arm and drive joysticks work again), when the lidar sees something in
 the way (it slows down in front of it, stops only if the body plus 1 cm would hit it, and gives up after 1 s
-of standing with the place of the obstacle in the message), when the object is not seen for 3 s, when camera image or
+of standing with the place of the obstacle in the message), when the object is not seen for 3 s (10 s if it was lost in the last 30 cm, which are driven by odometry), when camera image or
 odometry are older than 0.5 s, when the lidar is, or when the arm stops looking. Limits: 0.1 m/s (halved after the first trial), 0.35 m/s2, jerk
 1.5 m/s3; turning 0.3 rad/s. It never drives backwards (the lidar does not see behind): if the object is already
 nearer than the goal it says so. It does not start for an object further than 3 m, or without lidar. Watchdog: if the

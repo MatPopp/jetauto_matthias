@@ -292,6 +292,23 @@ class AnnotationStore:
                     self.deleted[marker.source, marker.key] = marker
                 self._changed()
 
+    def restore_deleted(self, source):
+        """The deleted detections of `source` are shown again."""
+        with self.lock:
+            back = {m.id: m for i, m in self.deleted.items() if i[0] == source}
+            self.markers.update(back)
+            self.deleted = {i: m for i, m in self.deleted.items() if i[0] != source}
+            self.ignored = {i for i in self.ignored if i[0] != source}
+            if back:
+                self._changed()
+
+    def forget_marker(self, marker_id):
+        """The thing has been taken away: unlike a deleted one, something new may be found there."""
+        with self.lock:
+            if self.markers.pop(marker_id, None) is not None:
+                self.replaced += 1             # the search is told, else it would send it again
+                self._changed()
+
     def set_detections(self, source, items):
         """All that the detector `source` sees: [{"id", "kind", "x", "y", "label", "outline", "height", "size"}], all
         after y may be left out (outline: [[x, y], ...], size: [long, narrow side], in m). Replaces what it sent before. An item with the same id stays the same marker."""

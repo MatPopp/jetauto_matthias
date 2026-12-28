@@ -16,6 +16,7 @@ import numpy as np
 FLOOR_Z = -25.0                       # base_link is 25 mm above the floor
 DEG_PER_PULSE = 0.24
 SERVO_MIN, SERVO_MAX = 5, 995
+SHOULDER_MIN = 82.0         # servo 2: its end stop. Sent to 57 - 66, it has stopped at 79 - 80 five times, in free air
 
 # (position, rpy, axis) of the joints 1 - 5 in the frame of the previous link
 _JOINTS = (
@@ -217,7 +218,7 @@ def solve(position, closing, tilt_deg, opening, start):
     q[4] = (q[4] - around + half_turn / 2) % half_turn - half_turn / 2 + around
     if not SERVO_MIN <= q[4] <= SERVO_MAX:       # at the end of the range: the other way round
         q[4] += half_turn if q[4] < SERVO_MIN else -half_turn
-    if q.min() < SERVO_MIN or q.max() > SERVO_MAX:
+    if q.min() < SERVO_MIN or q[1] < SHOULDER_MIN or q.max() > SERVO_MAX:
         return None
     return q
 

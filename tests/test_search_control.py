@@ -5,6 +5,7 @@ import unittest
 
 from jetauto_panel.navigation.annotations import AnnotationStore
 from jetauto_panel.navigation.map_files import Refused
+from jetauto_panel.search.search_widget import SearchWidget
 from jetauto_panel.search.search_control import DRIFT, SearchControl
 
 
@@ -31,6 +32,7 @@ class Control(unittest.TestCase):
 
     def popen(self, *args, **kwargs):
         self.started.append(Process())
+        self.env = kwargs['env']
         return self.started[-1]
 
     def finds(self, *ids, token=None, frame='map', shown='map'):
@@ -46,6 +48,7 @@ class Control(unittest.TestCase):
         self.control.start()
         self.control.check()
         self.assertEqual((len(self.started), len(self.sent)), (1, 1))
+        self.assertEqual(self.env['OPENBLAS_NUM_THREADS'], '1')
         self.finds(1, 2)
         self.assertIn('2 objects, 0 containers', self.control.text())
         self.control.stop()
@@ -115,6 +118,31 @@ class Control(unittest.TestCase):
         self.assertEqual(self.keys(), ['1'])
         self.finds(1)                                  # taken away
         self.assertEqual((self.store.deleted, self.sent[-1]['next_id']), ({}, 3))
+
+    def test_deleted_ones_are_shown_again(self):
+        self.control.start()
+        self.finds(1, 2)
+        widget = SearchWidget(self.control)
+        self.assertFalse(widget.deleted.visible)
+        self.store.delete_marker(next(m.id for m in self.store.markers.values() if m.key == '2'))
+        self.finds(1, 2)
+        widget.update()
+        self.assertTrue(widget.deleted.visible and ' 1 ' in widget.deleted.name)
+        widget.show_deleted()
+        self.assertEqual((self.keys(), widget.deleted.visible), (['1', '2'], False))
+        self.finds(1, 2)
+        self.assertEqual((self.keys(), self.store.ignored), (['1', '2'], set()))
+        self.assertEqual(len({m.id for m in self.store.markers.values()}), 2)
+
+    def test_taken_away_by_the_robot(self):
+        self.control.start()
+        self.finds(1, 2)
+        old = self.sent[-1]['token']
+        self.store.forget_marker(next(m.id for m in self.store.markers.values() if m.key == '2'))
+        self.finds(1, 2, token=old)                    # does not come back
+        self.control.check()
+        self.assertEqual([o['id'] for o in self.sent[-1]['objects']], ['1'])
+        self.assertEqual((self.keys(), self.store.ignored), (['1'], set()))
 
     def test_texts(self):
         self.control.start()

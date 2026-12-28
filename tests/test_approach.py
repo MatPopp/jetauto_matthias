@@ -237,6 +237,17 @@ class Speeds(unittest.TestCase):
         self.assertTrue(command.done and not command.ok)
         self.assertIn('not seen', command.text)
 
+    def test_lost_near_the_end_it_arrives_by_odometry(self):
+        history, command = drive((0.58, 0.0), seen=lambda t: t < 2.0)
+        self.assertTrue(command.ok, command.text)
+        history, command = drive((0.58, 0.0), seen=lambda t: t < 2.0, obstacles=wall(0.30, 0.32, -0.5, 0.5))
+        self.assertFalse(command.ok)
+        # not if it never gets there
+        approach = ap.Approach()
+        approach.step(0.05, (0.4, 0.0), False, 0.1, np.zeros((0, 2)), 0.0)
+        self.assertFalse(approach.step(0.05, (0.4, 0.0), False, 9.0, np.zeros((0, 2)), 0.0).done)
+        self.assertTrue(approach.step(0.05, (0.4, 0.0), False, 10.1, np.zeros((0, 2)), 0.0).done)
+
     def test_no_lidar_no_driving(self):
         history, command = drive((0.9, 0.0), lidar_age=2.0)
         self.assertTrue(command.done and not command.ok)

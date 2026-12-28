@@ -28,7 +28,8 @@ class MapSource(Node):
     MAX_AGE = 2.0              # s, an older transform or scan does not count: its sender has ended
     SCANS = 15                 # kept, 1.5 s: the pose for the newest ones may not be here yet
 
-    def __init__(self):
+    def __init__(self, state_node=None):
+        """state_node: receives the transforms, default: this node."""
         super().__init__('map_source')
         self.lock = threading.Lock()
         self.map_msg, self.map_number = None, 0
@@ -43,7 +44,7 @@ class MapSource(Node):
         self.detections = None             # takes (text, frame) of a detector's message, see OBJECTS_TOPIC
         self.refused = None                # the last message of that kind that was logged
         self.tf = Buffer(cache_time=Duration(seconds=10.0))
-        self.listener = TransformListener(self.tf, self, spin_thread=False)
+        self.listener = TransformListener(self.tf, state_node or self, spin_thread=False)
         # transient local: also get a map that was sent before this node started
         kept = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
                           durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)

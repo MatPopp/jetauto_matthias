@@ -23,7 +23,7 @@ class Costmaps(unittest.TestCase):
                 self.assertEqual(layer[source]['topic'], '/scan_nav', 'without the own arm')
 
     def test_planned_on_the_cleaned_map(self):
-        self.assertEqual(COSTMAPS['global_costmap']['static_layer']['map_topic'], '/map_nav')
+        self.assertEqual(COSTMAPS['global_costmap']['static_layer']['map_topic'], '/map_drive')
 
     def test_body_and_range_around_obstacles(self):
         f, h = ap.FOOTPRINT['front'], ap.FOOTPRINT['half_width']

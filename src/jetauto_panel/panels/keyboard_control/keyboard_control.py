@@ -1,7 +1,7 @@
 """Keyboard and mouse control like in a first person game. Knows nothing about ROS.
 
 A button opens a large picture with a crosshair in the middle, a click into it captures the mouse (pointer lock). While
-captured, `report` is set 20 times per second and at every key press: JSON {run, keys, taps, drive, x, y, choice} or
+captured, `report` is set (or sent through `socket`) 20 times per second and at every key press: JSON {run, keys, taps, drive, x, y, choice} or
 {run, end}; drive is, for W A S D, the share of the last 0.5 s the key was held, so that tapping gives a steady speed;
 a mouse button counts as the key "Click". A right click releases the pointer and opens a menu, the choice arrives as
 choice = {n: counts up, action, w, h: picture size in pixels, u, v: the crosshair in those pixels}; the choice captures
@@ -26,6 +26,7 @@ class KeyboardControl(JSComponent):
     src = param.String(default='', doc='URL of the picture')
     report = param.String(default='', doc='from the browser')
     state = param.String(default='', doc='show()')
+    socket = param.String(default='', doc='path of a WebSocket for the reports, each has to be answered. Empty: `report`')
     actions = param.List(default=[], item_type=str, doc='names in the right-click menu')
     needs_object = param.List(default=[], item_type=str, doc='those that can only be chosen while `holding`')
     holding = param.Boolean(default=False, doc='something is in the gripper')
@@ -40,6 +41,32 @@ class KeyboardControl(JSComponent):
     const HELP = "W A S D drive  ·  mouse turns and tilts  ·  Q / E turn the arm  ·  Y close / C open the gripper  ·  2 look ahead  ·  Space stop  ·  right click: actions  ·  hold Ctrl: move the crosshair  ·  Esc leave"
     const DRIVE = ["KeyW", "KeyA", "KeyS", "KeyD"]
     const WINDOW = 500                 // ms the drive keys are averaged over
+
+    // Sends reports, the next one only after the answer to the last: what is not sent yet is replaced by the newest. So
+    // nothing old can wait on the way, however slow the other side is. create() -> WebSocket
+    export function reporter(create) {
+      let socket = null, waiting = false, next = null
+      function flush() {
+        if (next === null || waiting || !socket || socket.readyState !== 1) return
+        const text = next
+        next = null
+        waiting = true
+        socket.send(text)
+      }
+      function connect() {
+        if (socket && socket.readyState < 2) return
+        const mine = socket = create()
+        waiting = false
+        mine.onopen = flush
+        mine.onmessage = () => { if (mine === socket) { waiting = false; flush() } }
+        mine.onclose = () => { if (mine === socket) { socket = null; waiting = false; next = null } }
+      }
+      return {
+        connect,
+        send(text) { next = text; connect(); flush() },
+        close() { if (socket) socket.close() },
+      }
+    }
 
     export function render({ model }) {
       const make = (tag, css, text) => {
@@ -107,7 +134,13 @@ class KeyboardControl(JSComponent):
         return drive
       }
       const say = (text, on) => { indicator.textContent = text; indicator.style.background = on ? "#1c8a3c" : "#555" }
-      const send = () => { if (run) model.report = JSON.stringify({ run, keys: [...held], taps, drive: shares(performance.now()), x, y, choice, n: performance.now() }) }
+      const direct = model.socket ? reporter(() => {
+        const url = new URL(model.socket, document.baseURI)
+        url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+        return new WebSocket(url)
+      }) : null
+      const put = (report) => { if (direct) direct.send(JSON.stringify(report)); else model.report = JSON.stringify(report) }
+      const send = () => { if (run) put({ run, keys: [...held], taps, drive: shares(performance.now()), x, y, choice, n: performance.now() }) }
       const locked = () => picture.getRootNode().pointerLockElement === picture
       function lock() {
         const wanted = picture.requestPointerLock()
@@ -174,7 +207,7 @@ class KeyboardControl(JSComponent):
       }).observe(root)
 
       function stop() {                 // gives up the control
-        if (run) model.report = JSON.stringify({ run, end: true })
+        if (run) put({ run, end: true })
         run = null
         clearInterval(timer)
         held.clear()
@@ -272,6 +305,7 @@ class KeyboardControl(JSComponent):
       open.onclick = () => {
         open.blur()
         screen.style.display = "flex"
+        if (direct) direct.connect()
         cover = findArea()
         if (cover) { resized.observe(cover); fit() }
         picture.src = model.src
@@ -298,6 +332,7 @@ class KeyboardControl(JSComponent):
       })
       model.on("remove", () => {
         shut()
+        if (direct) direct.close()
         for (const [target, name, f] of listeners) target.removeEventListener(name, f, true)
       })
       return root

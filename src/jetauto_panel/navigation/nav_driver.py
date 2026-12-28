@@ -47,6 +47,7 @@ class NavDriver(Takeover):
         super().__init__(drive_node, drive_widget)
         self.nav, self.services, self.mapping, self.source = nav, services, mapping, source
         self.grip_widget, self.follower, self.travel_pose = grip_widget, follower, travel_pose
+        self.arm_pose = travel_pose        # of this drive
         self.drawn_in, self.busy_checks = drawn_in, busy
         self.lock = threading.RLock()
         self.running = False
@@ -55,6 +56,7 @@ class NavDriver(Takeover):
         self.final_from = self.cycled = 0.0
         self.nearest, self.nearer_at = math.inf, 0.0       # to the pose, and when that last got less
         self.text = ''
+        self.arrived = False               # the newest drive has reached its pose
         self.arm_moving = False            # by this drive
         self.arm_problem = ''
         self.release = threading.Event()   # gives the arm back
@@ -64,16 +66,18 @@ class NavDriver(Takeover):
 
     # ------------------------------------------------------------------ for the user interface
 
-    def move(self, pose):
-        """Drives to the pose (x, y, yaw in the map). Raises Refused. Another pose may follow while it drives."""
+    def move(self, pose, arm=None):
+        """Drives to the pose (x, y, yaw in the map). Raises Refused. Another pose may follow while it drives.
+        arm: servos 1 - 5 while driving, if not the travel pose."""
         with self.lock:
             self.check(pose)
             if not self.running:
                 self.arm_problem = ''
+                self.arm_pose = self.travel_pose if arm is None else tuple(arm)
                 self.take_the_arm()
                 self.running = True
                 self.take_chassis(lambda: self.stop(JOYSTICK))
-            self.pose, self.final = pose, None
+            self.pose, self.final, self.arrived = pose, None, False
             self.nearest, self.nearer_at = math.inf, time.monotonic()
             self.nav.send(pose)
             self.text = f'Driving to {pose.name}'
@@ -88,6 +92,10 @@ class NavDriver(Takeover):
             while self.grip_widget.busy.locked() and time.monotonic() < end:
                 time.sleep(0.01)
 
+    def avoid(self, outlines):
+        """Low things for the next drives, as nav_client.NavClient.avoid."""
+        self.nav.avoid(outlines)
+
     def close(self):
         self.stop('the panel ends')
         self.closed.set()
@@ -97,10 +105,14 @@ class NavDriver(Takeover):
         return self.nav.route if self.running else []
 
     def status(self):
+        left = self.left_text()
+        return self.text + (f', {left}' if left else '')
+
+    def left_text(self):
         left = None
         if self.running:
             left = self.final.left if self.final else self.nav.left
-        return self.text + (f', {left:.1f} m to go' if left is not None else '')
+        return f'{left:.1f} m to go' if left is not None else ''
 
     # ------------------------------------------------------------------ start
 
@@ -137,9 +149,9 @@ class NavDriver(Takeover):
                 grip.mover.start()
                 opening = geo.pulse_to_opening(grip.mover.gripper)
                 # Holding something: only if the way there is free with it. Else the arm stays where it is
-                way = safe_way(grip.mover.arm, self.travel_pose, grip.config['imaging_pose'], opening, grip.floor_z())
+                way = safe_way(grip.mover.arm, self.arm_pose, grip.config['imaging_pose'], opening, grip.floor_z())
                 if way is not None:
-                    grip.travel(self.travel_pose, opening, exact=False)
+                    grip.travel(self.arm_pose, opening, exact=False)
                 elif grip.held is None:
                     self.arm_problem = 'there is no free way for the arm to the travel pose, lift it first'
                 self.arm_moving = False
@@ -160,7 +172,7 @@ class NavDriver(Takeover):
         """For the relay: (n, 3) points on the arm and on what it holds, base_link, mm."""
         pulses = [self.follower.pulses]
         if self.arm_moving:
-            pulses += [self.grip_widget.mover.arm, np.array(self.travel_pose, float)]
+            pulses += [self.grip_widget.mover.arm, np.array(self.arm_pose, float)]
         points = [arm_and_object(self.grip_widget.held, p) for p in pulses if p is not None]
         return np.vstack(points) if points else np.zeros((0, 3))
 
@@ -241,6 +253,7 @@ class NavDriver(Takeover):
             if not self.running:
                 return
             self.text = f'Arrived at {self.pose.name}' if reason == ARRIVED else f'{self.NAME} stopped: {reason}'
+            self.arrived = reason == ARRIVED
             self.running = self.driving = False
             self.beat()                        # speed 0: the relay lets nothing through any more
             self.nav.cancel()

@@ -61,7 +61,8 @@ A click on a thing shows its size and height.
   computing power. It is off when the panel starts and during a 3D mapping.
 - The drawings in the map are the master copy: the search goes on with the things in it after off and on, a restart of the
   panel, "Open" and "Redraw map" (`search/search_control.py`). "New map" starts without any.
-- A thing deleted by hand stays deleted until it has been taken away.
+- A thing deleted by hand stays deleted until it has been taken away. Something new within about 10 cm of its place counts as
+  the same thing. A button below the switch says how many are not shown for that reason, and shows them again.
 - Without mapping the places drift while the robot drives, the panel says so.
 
 Load, measured on 2026-12-28 with the panel and 2D mapping running (search off / on, 10 to 15 s each, not while driving

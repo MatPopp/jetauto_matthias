@@ -21,12 +21,14 @@ import numpy as np
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm import tilt
 from jetauto_panel.arm.mover import ArmMover
+from jetauto_panel.drive.approach import Limits
 from jetauto_panel.drive.keyboard_motion import DOWN_TIME, Follow, ramp
 
 SPEED = 0.27                 # m/s, two thirds of the joysticks'
 BRAKE_TIME = 0.5             # s from full speed to standing
 DRIVE_KEYS = ('KeyW', 'KeyA', 'KeyS', 'KeyD')
 TURN = 1.0                   # rad/s
+TURN_LEAST = Limits.w_min    # rad/s: slower does not turn the robot
 PAN = 60.0 / geo.DEG_PER_PULSE      # servo steps per second: 60 degrees per second
 TILT = 45.0                  # degrees per second
 JOINT = 220.0                # servo steps per second, the most for servos 2 - 4
@@ -62,7 +64,7 @@ class KeyboardMode:
     PERIOD = 0.05            # s, 20 cycles per second
     SILENCE = 0.3            # s without a report: stop
     GONE = 2.0               # s without a report: the mode ends
-    WATCHDOG = 0.25          # s without a cycle: zero speed
+    WATCHDOG = 0.25          # s without a cycle: zero speed. It goes on from there when the loop is back, the mode ends after GONE
     READ = 0.1               # s between two looks at servo 2 and the gripper
     SQUEEZE = 90.0           # gripper: command at most this much further than where the fingers are (they get hot)
     BEHIND = 25.0            # servo 2 this far behind and not moving for STUCK: it cannot go on, no further down
@@ -252,7 +254,8 @@ class KeyboardMode:
         self.ending, self.end_reason = False, ''
         self.hard = threading.Event()
         self.speed = [0.0, 0.0]                          # vx, vy
-        self.turn = Follow(TURN, math.radians(35))
+        self.stalled = False                             # the watchdog has stopped the chassis
+        self.turn = Follow(TURN, math.radians(35), TURN_LEAST)
         self.look = Follow(TILT, 30.0)
         self.pan_speed = 0.0
         self.centering = False
@@ -344,12 +347,18 @@ class KeyboardMode:
                 now = time.monotonic()
                 dt, last = min(0.2, now - last), now
                 self.cycle_time = now
+                if self.stalled:                       # the watchdog has stopped the chassis: speed up again from there
+                    self.stalled, self.speed = False, [0.0, 0.0]
+                    self.turn.clear()
+                    self.turn.speed = 0.0
                 with self.lock:
                     silent = now - self.report_time
                     if silent > self.GONE:
                         self.end_reason = self.end_reason or 'no connection to the browser'
                         self.ending = True
                     if silent > self.SILENCE:
+                        if not self.lost and not self.ending:
+                            self.arm_node.get_logger().info(f'Keyboard control: no report from the browser for {silent:.1f} s')
                         self.lost = True
                     keys = set() if self.lost or self.ending else (self.keys | self.tapped) - self.blocked
                     self.tapped = set()
@@ -544,10 +553,15 @@ class KeyboardMode:
     def watchdog(self, thread):
         """The chassis keeps its last speed: zero if the loop hangs."""
         while thread.is_alive():
-            if time.monotonic() - self.cycle_time > self.WATCHDOG and not self.hard.is_set():
-                self.end_reason = self.end_reason or 'the control loop stalled'
-                self.hard.set()
-                self.drive_node.publish_velocity(0.0, 0.0, 0.0)
+            late = time.monotonic() - self.cycle_time
+            if late > self.WATCHDOG and not self.hard.is_set():
+                first, self.stalled = not self.stalled, True
+                if late > self.GONE:
+                    self.end_reason = self.end_reason or 'the control loop stalled'
+                    self.hard.set()
+                self.drive_node.publish_velocity(0.0, 0.0, 0.0)          # before anything else
+                if first:
+                    self.arm_node.get_logger().warn(f'Keyboard control: the loop is late, {late:.2f} s. Chassis stopped')
             time.sleep(0.05)
 
     # ------------------------------------------------------------------ for the display

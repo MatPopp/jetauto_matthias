@@ -4,6 +4,7 @@ import json
 import math
 import os
 import unittest
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -66,6 +67,17 @@ class Drive(unittest.TestCase):
         self.assertEqual(sorted(e.id for e in memory.noted()), sorted([e.id for e in before.noted()] + [20]))
         look(memory, [B, C, cube(1000, 50)], times=EMPTY)
         self.assertEqual(len(memory.noted()), 3)
+
+    def test_one_bad_view_does_not_change_what_is_in_the_map(self):
+        memory = Memory()
+        memory.load([dict(id='8', kind=CONTAINER, x=0.7, y=0.0, outline=[[0.5, -0.2], [0.9, -0.2], [0.9, 0.2], [0.5, 0.2]],
+                          size=[0.4, 0.4], height=0.231)])
+        entry, = memory.entries
+        entry.add(replace(entry.recent[0], height=0.111))           # seen: it was noted with 17 cm then
+        self.assertAlmostEqual(entry.height, 0.231)
+        for _ in range(4):
+            entry.add(replace(entry.recent[0], height=0.2))         # but it can be corrected
+        self.assertAlmostEqual(entry.height, 0.2)
 
     def test_two_things_side_by_side_stay_two(self):
         self.assertEqual(self.kinds(look(Memory(), [cube(800, 0), cube(800, 70)], times=6)), [OBJECT] * 2)

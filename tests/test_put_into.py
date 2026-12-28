@@ -256,7 +256,8 @@ class DriveThere(Simulation):
     """The container stands in the odom frame, the simulated robot looks along x and drives exactly."""
     BOX = dict(height=110, opening=160, width=240)
 
-    def make(self, pose=IMAGING, really_at=900.0, visible=True, lidar=((0.0, 2.0),)):
+    def make(self, pose=IMAGING, really_at=900.0, visible=True, lidar=((0.0, 2.0),), late=0.0):
+        """late: mm the robot drives on while it gets the image of the second look."""
         super().make(pose)
         test, self.log, self.track = self, [], []
 
@@ -281,6 +282,7 @@ class DriveThere(Simulation):
                 for i in range(4):
                     test.arm.pos[i + 1] = float(arm[i])
                 image = render_solids([*arm, IMAGING[4]], walls)
+                self.pose = OdomPose(self.pose.x + late, self.pose.y, self.pose.yaw)
                 return image if visible else np.zeros_like(image)
         self.odometry = Odometry()
         self.put.odometry = self.odometry
@@ -299,6 +301,7 @@ class DriveThere(Simulation):
                 test.track.append((now, test.odometry.pose.x, x, [test.arm.pos[i] for i in range(1, 6)]))
         points = types.SimpleNamespace(points=np.array(lidar), scan_time=time.monotonic() + 60)
         self.put.driver = SpotDriver(Node(), FakeDriveWidget(), self.odometry, points)
+        self.put.driver.WATCHDOG = 2.0             # drawing the image takes long here, the robot has it already
         self.put.looker = types.SimpleNamespace(on_end=None, start=lambda inside_grip: self.log.append('look'),
                                                 stop=self.log.append)
 
@@ -307,6 +310,11 @@ class DriveThere(Simulation):
         self.began = time.monotonic()
         self.put.start(self.spot(container(900, self.BOX['height'], self.BOX['opening'], self.BOX['width'], inside=15)))
         self.finish()
+
+    def test_drives_on_until_the_image_is_there(self):
+        self.go(really_at=930.0, late=70.0)
+        self.assertEqual(self.put.last_text, 'put in', self.said)
+        self.assertAlmostEqual(max(t[1] for t in self.track), 930 - 200, delta=30)
 
     def test_drives_looks_again_and_puts_it_in(self):
         self.go(really_at=930.0)                                 # the first measurement was 3 cm off
@@ -343,6 +351,34 @@ class DriveThere(Simulation):
         self.assertEqual(self.put.last_text, 'put in', self.said)
         self.assertEqual(len(first), 1)
         self.assertLess(first[0], 20)
+
+    def ignores_commands(self, servo, times):
+        """The servo stays where it is for so many tries to raise the arm, as servo 3 did on 2026-12-28."""
+        send, travel, raises = self.arm.send_servos, self.grip.travel, []
+
+        def stuck(duration, targets):
+            before = self.arm.pos[servo]
+            send(duration, targets)
+            if len(raises) <= times:
+                self.arm.pos[servo] = before
+        self.grip.travel = lambda *args, **kwargs: (raises.append(1), travel(*args, **kwargs))
+        self.arm.send_servos = stuck
+
+    def test_does_not_drive_up_if_a_servo_does_not_move(self):
+        self.make(really_at=600.0)
+        self.ignores_commands(3, times=9)
+        self.put.start(self.spot(container(600, self.BOX['height'], self.BOX['opening'], self.BOX['width'], inside=15)))
+        self.finish()
+        self.assertIn('the arm does not get up, servo 3 was sent to', self.put.last_text)
+        self.assertLess(max(t[1] for t in self.track), 600 - 330 + 20)        # not nearer to it than WAITS
+        self.assertIsNotNone(self.grip.held)
+
+    def test_raises_the_arm_again_if_a_servo_did_not_move(self):
+        self.make(really_at=600.0)
+        self.ignores_commands(3, times=1)
+        self.put.start(self.spot(container(600, self.BOX['height'], self.BOX['opening'], self.BOX['width'], inside=15)))
+        self.finish()
+        self.assertEqual(self.put.last_text, 'put in', self.said)
 
     def test_second_look_sees_nothing(self):
         self.go(visible=False)

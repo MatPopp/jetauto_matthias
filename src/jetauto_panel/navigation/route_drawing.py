@@ -6,8 +6,9 @@ from bokeh.models import ColumnDataSource
 class RouteDrawing:
     PERIOD_MS = 500
 
-    def __init__(self, plot, driver):
-        self.driver = driver
+    def __init__(self, plot, driver, other=lambda: ''):
+        """other(): text of what uses the driver, shown instead of the driver's own unless it is empty."""
+        self.driver, self.other = driver, other
         self.line = ColumnDataSource(dict(x=[], y=[]))
         plot.line('x', 'y', source=self.line, line_color='#208040', line_width=2, line_dash='dashed')
         self.text = pn.pane.Markdown('')
@@ -22,4 +23,4 @@ class RouteDrawing:
         data = dict(x=[x for x, _ in route], y=[y for _, y in route])
         if data != self.line.data:
             self.line.data = data
-        self.text.object = self.driver.status()
+        self.text.object = self.other() or self.driver.status()

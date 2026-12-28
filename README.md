@@ -71,7 +71,7 @@ Ctrl+C or the "stop App" button stops it, the chassis gets a last zero velocity 
 
 The camera panes show the depth camera's RGB image (`/depth_cam/rgb0/image_raw`) and a colored depth image,
 streamed by the web video server of step 2 on port 8080. The colored depth image comes from `src/jetauto_panel/robot/depth_colorizer.py`
-(a node that the panel server starts itself, it can also run alone), because the web video server would only deliver
+(the panel server starts it as a process of its own, it can also run alone), because the web video server would only deliver
 the raw 16 bit depth as an almost black 8 bit image. The node makes the JPEGs itself and the web video server
 forwards them unchanged (`type=ros_compressed`), which keeps the delay low (about 75 ms for a frame in the browser's
 direction, instead of 600 ms when the server converts the raw image).

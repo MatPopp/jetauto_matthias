@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # encoding: utf-8
 import math
+import os
 import signal
 import subprocess
 import sys
+import threading
 
 import rclpy
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor, SingleThreadedExecutor
+from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 
 import panel as pn
@@ -24,6 +27,7 @@ from jetauto_panel.grip.plan import arm_and_object
 from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.put_here import PutHere
 from jetauto_panel.grip.put_into import PutInto
+from jetauto_panel.drive.keyboard_socket import PATH as KEYBOARD_SOCKET, keyboard_route
 from jetauto_panel.drive.keyboard_widget import KeyboardWidget
 from jetauto_panel.grip.drive_closer import DriveCloser
 from jetauto_panel.grip.grip_object import GripObject
@@ -31,6 +35,7 @@ from jetauto_panel.tracking.click_target_widget import ClickTargetWidget
 from jetauto_panel.arm.mover import MotionError, Refused as ArmRefused
 from jetauto_panel.navigation.annotations import AnnotationStore
 from jetauto_panel.navigation.map_editor import MapDrawings, MapEditor
+from jetauto_panel.navigation.into_closest import NAME as INTO_CLOSEST, IntoClosest
 from jetauto_panel.navigation.locate import locate
 from jetauto_panel.navigation.map_files import MapFiles, Refused
 from jetauto_panel.navigation.map_memory import MapMemory
@@ -44,6 +49,7 @@ from jetauto_panel.navigation.route_drawing import RouteDrawing
 from jetauto_panel.navigation.slam_client import SlamClient
 from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
+from jetauto_panel.robot.run_log import RunLog
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
 from jetauto_panel.navigation.map_widget import MapWidget
 from jetauto_panel.search.search_control import SearchControl
@@ -52,7 +58,6 @@ from jetauto_panel.search.search_widget import SearchWidget
 from jetauto_panel.panels.camera_stream import robot_host, stream_url
 from jetauto_panel.panels.slide_view import SlideView
 from jetauto_panel.robot.camera_topics import RGB_TOPIC, DEPTH_TOPIC, DEPTH_OPTIONS
-from jetauto_panel.robot.depth_colorizer import DepthColorizer
 
 
 # Servos 1 - 5: the camera looks straight ahead (the vendor's action "horizontal", used for its 3D mapping, too)
@@ -60,6 +65,33 @@ MAPPING_POSE = (500, 750, 0, 375, 500)
 
 
 SIDE_WIDTH = 450           # px, the controls beside the view (two joysticks of 200 px fit)
+
+
+class StateNode(Node):
+    """Receives the small messages that come very often (transforms, odometry, servo positions, speeds: 240 a second) in a
+    thread of its own. An executor goes through everything it listens to for each message: with only these few that takes a
+    fraction of the time (measured: 28 % of a core less), and they do not wait for the others."""
+
+    def __init__(self):
+        super().__init__('panel_state')
+        self.own_executor = SingleThreadedExecutor()
+        self.own_executor.add_node(self)
+        self.thread = threading.Thread(target=self.work, daemon=True)
+
+    def start(self):
+        """After all subscriptions are made."""
+        self.thread.start()
+
+    def work(self):
+        try:
+            self.own_executor.spin()
+        except ExternalShutdownException:
+            pass
+
+    def close(self):
+        self.own_executor.shutdown(timeout_sec=1.0)
+        self.thread.join(1.0)
+        self.destroy_node()
 
 
 class RobotApp:
@@ -76,18 +108,27 @@ class RobotApp:
         self.executor = MultiThreadedExecutor()
         self.arm_node = HiwonderArmNode()
         self.drive_node = DriveNode()
-        self.depth_node = DepthColorizer()  # colored depth image for the camera pane
         self.executor.add_node(self.arm_node)
         self.executor.add_node(self.drive_node)
-        self.executor.add_node(self.depth_node)
-        self.map_source = MapSource()  # map, lidar and robot position for the maps
+        self.state_node = StateNode()
+        self.map_source = MapSource(self.state_node)  # map, lidar and robot position for the maps
         self.executor.add_node(self.map_source)
         self.nav_client = NavClient()  # goals for Nav2 ("Move to pose")
         self.executor.add_node(self.nav_client)
 
         self.build_panel()
+        self.state_node.start()
+
+        # Messages and response times in logs/panel.log
+        self.run_log = RunLog(self.port, own=[n.get_name() for n in self.executor.get_nodes()] +
+                              ['grip_suggestion', 'depth_colorizer']).start()
+        self.executor.add_node(self.run_log)
 
         self.start_grip_suggestions()
+        # The colored depth image for the camera pane, in a process of its own: it is work for every picture
+        self.depth_process = subprocess.Popen(
+            [sys.executable, '-m', 'jetauto_panel.robot.depth_colorizer', '--no-service-check',
+             '--parent', str(os.getpid())], start_new_session=True)
         # The map and "Move to pose" are there without a click
         self.mapping.start_when_ready('2D')
 
@@ -109,11 +150,15 @@ class RobotApp:
             start_new_session=True)
 
     def stop_grip_suggestions(self):
-        self.grip_process.send_signal(signal.SIGINT)
+        self.end(self.grip_process)
+
+    @staticmethod
+    def end(process):
+        process.send_signal(signal.SIGINT)
         try:
-            self.grip_process.wait(timeout=8.0)
+            process.wait(timeout=8.0)
         except subprocess.TimeoutExpired:
-            self.grip_process.kill()
+            process.kill()
 
     def take_arm_for_mapping(self):
         try:
@@ -133,12 +178,12 @@ class RobotApp:
         # the RGB pane: a click shows where the spot is (see feature_definitions/click_to_grip.md)
         rgb_url = stream_url(robot_host(), "8080", RGB_TOPIC)
         depth_url = stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS)
-        self.click_target_widget = ClickTargetWidget(self.arm_node, rgb_url, depth_src=depth_url)
+        self.click_target_widget = ClickTargetWidget(self.arm_node, rgb_url, depth_src=depth_url, state_node=self.state_node)
         self.drive_widget = DriveWidget(self.drive_node, joystick_size=200)
 
         self.joints_widget = JointsWidget(self.arm_node, joystick_size=200)
 
-        self.grip_widget = GripWidget(self.arm_node, self.joints_widget)
+        self.grip_widget = GripWidget(self.arm_node, self.joints_widget, state_node=self.state_node)
         # "Look Here": the arm keeps the camera on the clicked object, ends with STOP, grip actions or arm input
         looker = ArmLooker(self.arm_node, self.joints_widget, self.click_target_widget.follower,
                            self.grip_widget.config['imaging_pose'], self.grip_widget)
@@ -170,16 +215,18 @@ class RobotApp:
         self.grip_widget.stop_hooks.append(driver.stop)
         self.grip_widget.stop_hooks.append(looker.stop)
 
+        actions = KeyboardActions(self.click_target_widget, driver, grip_object, looker, self.grip_widget,
+                                  {PutHere.NAME: put_here, PutInto.NAME: put_into})
         # Keyboard control (feature_definitions/keyboard_control.md). STOP and grip actions end it, too
         self.keyboard = KeyboardMode(
             self.drive_node, self.drive_widget, self.arm_node, self.joints_widget, arm_lock=self.grip_widget.busy,
             arm_locked_for_driving=lambda: self.mapping.mode == '3D' and self.mapping.state != IDLE,
             busy_driving=lambda: driver.running,
             # a "Move to pose" drive ends, and its arm is free, before the keys take over
-            before=lambda: (self.nav_driver.stop('keyboard control', wait=True), looker.stop('keyboard control')),
+            before=lambda: (self.into_closest.stop('keyboard control', wait=True),
+                            self.nav_driver.stop('keyboard control', wait=True), looker.stop('keyboard control')),
             floor_z=self.grip_widget.floor_z, on_manual=self.grip_widget.moved_by_hand,
-            actions=KeyboardActions(self.click_target_widget, driver, grip_object, looker, self.grip_widget,
-                                    {PutHere.NAME: put_here, PutInto.NAME: put_into}),
+            actions=actions,
             holding=lambda: self.grip_widget.held is not None,
             looking=lambda: looker.running, stop_looking=lambda: looker.stop('keyboard input', wait=False))
         self.grip_widget.stop_hooks.append(self.keyboard.end_manual)
@@ -210,11 +257,14 @@ class RobotApp:
             drawn_in=lambda: self.annotations.map_info['frame'],
             busy=[(lambda: driver.running, 'The robot drives by itself ("Move Here"), STOP it first'),
                   (lambda: self.keyboard.driving_by_hand, 'Keyboard control is on')])
-        self.grip_widget.on_stop.append(lambda: self.nav_driver.stop('STOP'))
+        # "Put into closest container" on an object of the map (feature_definitions/put_into_closest.md)
+        self.into_closest = IntoClosest(self.annotations, self.map_source, self.nav_driver, self.grip_widget,
+                                        self.click_target_widget, actions, self.mapping)
+        self.grip_widget.on_stop.append(lambda: (self.into_closest.stop('STOP'), self.nav_driver.stop('STOP')))
 
         self.app = pn.serve({'/': self.page},
                             static_dirs={URL: str(robot_model.FOLDER)}, threaded=True, port=self.port,
-                            allow_websocket_origin=["*"], show=False)
+                            allow_websocket_origin=["*"], show=False, extra_patterns=[keyboard_route(self.keyboard)])
 
     def find_in_map(self, stored, thorough=False):
         """The robot's place (x, y, yaw) in a stored map, from what the lidar sees now; None if it is not sure."""
@@ -233,6 +283,15 @@ class RobotApp:
         moved = math.hypot(*(after[:2, 3] - before[:2, 3]))
         turned = math.acos(max(-1.0, min(1.0, float(after[:2, 0] @ before[:2, 0]))))
         return found.pose if moved < 0.05 and turned < math.radians(5) else None      # it was driven meanwhile
+
+    def move_to_pose(self, pose):
+        if self.into_closest.running:
+            raise Refused(f'"{INTO_CLOSEST}" is running, stop it first')
+        self.nav_driver.move(pose)
+
+    def stop_driving(self):
+        self.into_closest.stop()
+        self.nav_driver.stop()
 
     def before_mapping(self):
         if self.mapping.mode == '3D':        # a 2D mapping runs all the time, gripping has to work then
@@ -261,8 +320,8 @@ class RobotApp:
         """
         stop_button = pn.widgets.Button(name='STOP robot and arm', button_type='danger', width=300)
         stop_button.on_click(lambda event: (self.grip_widget.stop(), self.click_target_widget.stop_all()))
-        keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC))
-        depth_keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS))
+        keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", RGB_TOPIC), KEYBOARD_SOCKET)
+        depth_keyboard = KeyboardWidget(self.keyboard, stream_url(robot_host(), "8080", DEPTH_TOPIC, DEPTH_OPTIONS), KEYBOARD_SOCKET)
         keyboard.sensitivity.link(depth_keyboard.sensitivity, value='value')     # shown once, in the side bar
         pn.state.on_session_destroyed(lambda context: (keyboard.close(), depth_keyboard.close()))
 
@@ -270,9 +329,9 @@ class RobotApp:
         slides = SlideView(titles=['RGB camera', 'Depth camera', '2D map', '3D map'], side_width=SIDE_WIDTH)
         map_2d = MapWidget(self.map_source, fill=True, shown=lambda: slides.selected == 2).start()
         map_3d = WorldWidget(self.robot_model, width=600, height=560, shown=lambda: slides.selected == 3).start()
-        editor = MapEditor(map_2d, self.annotations, move=self.nav_driver.move, stop=self.nav_driver.stop,
-                           files=False).start()
-        route = RouteDrawing(map_2d.plot, self.nav_driver).start()
+        editor = MapEditor(map_2d, self.annotations, move=self.move_to_pose, stop=self.stop_driving,
+                           files=False, put_away=self.into_closest.start).start()
+        route = RouteDrawing(map_2d.plot, self.nav_driver, self.into_closest.status).start()
         small_map = MapWidget(self.map_source, width=230, height=170, preview=True).start()
         MapDrawings(small_map.plot, self.annotations, small=True).start()
         depth = pn.Column(depth_keyboard.panel(), self.click_target_widget.depth_panel(), sizing_mode='stretch_width')
@@ -308,8 +367,10 @@ class RobotApp:
 
     def shutdown(self):
         self.closing = True
+        self.run_log.close()
         self.board_watch.stop()
         self.keyboard.stop('the panel ends')
+        self.into_closest.stop('the panel ends')
         self.nav_driver.close()
         self.search.stop()                   # needs a moment, close() below waits for it
         # Let the drive loop send its final zero command while the node still exists
@@ -323,20 +384,23 @@ class RobotApp:
         self.nav_services.stop()
         self.app.stop()
         self.stop_grip_suggestions()
+        self.end(self.depth_process)
         self.search.close()
         self.planner.close()
+        self.state_node.close()
         self.arm_node.destroy_node()
         self.drive_node.destroy_node()
-        self.depth_node.destroy_node()
         self.map_source.destroy_node()
         self.nav_client.destroy_node()
         self.search_link.destroy_node()
+        self.run_log.destroy_node()
         rclpy.try_shutdown()
 
 
 def main():
-    from jetauto_panel.robot.services import ensure_robot_services
+    from jetauto_panel.robot.services import ensure_robot_services, stop_unused_in_background
     ensure_robot_services(kinematics=True)  # controller, camera stream, lidar, IK / FK
+    stop_unused_in_background()
     RobotApp()
 
 

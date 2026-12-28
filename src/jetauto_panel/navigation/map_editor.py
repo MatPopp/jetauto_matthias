@@ -71,7 +71,8 @@ near.data.marker[0] = marker
 near.data.area[0] = area
 near.data.x[0] = cb_obj.x
 near.data.y[0] = cb_obj.y
-const items = hit >= 0 ? pose_items : marker >= 0 ? marker_items : area >= 0 ? area_items : empty_items
+const is_object = marker >= 0 && m.kind[m.id.indexOf(marker)] === 'object'
+const items = hit >= 0 ? pose_items : is_object ? object_items : marker >= 0 ? marker_items : area >= 0 ? area_items : empty_items
 if (menu.items[0] !== items[0]) menu.items = items
 """
 
@@ -197,7 +198,7 @@ class MapDrawings:
         self.store, self.shown_revision = store, None
         self.marker_scale = 0.5 if small else 1.0
         self.areas = ColumnDataSource(dict(id=[], name=[], size=[], xs=[], ys=[], x=[], y=[], color=[], width=[]))
-        self.markers = ColumnDataSource(dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[],
+        self.markers = ColumnDataSource(dict(id=[], kind=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[],
                                              xs=[], ys=[]))
         self.poses = ColumnDataSource(dict(id=[], x=[], y=[], yaw=[], xs=[], ys=[], color=[], label=[]))
         # underlay: above the map, below the lidar points, the robot, the markers and the arrows
@@ -242,12 +243,12 @@ class MapDrawings:
                 data[key].append(value)
         self.areas.data = data
 
-        data = dict(id=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[], xs=[], ys=[])
+        data = dict(id=[], kind=[], x=[], y=[], label=[], shape=[], size=[], color=[], line=[], width=[], xs=[], ys=[])
         for marker in markers.values():
             shape, size, color = MARKERS[marker.kind]
             size = DOT / self.marker_scale if marker.outline else size
             chosen = marker.id == selected
-            for key, value in (('id', marker.id), ('x', marker.x), ('y', marker.y), ('label', marker.label),
+            for key, value in (('id', marker.id), ('kind', marker.kind), ('x', marker.x), ('y', marker.y), ('label', marker.label),
                                ('shape', shape), ('size', size * self.marker_scale), ('color', color),
                                ('line', AREA_CHOSEN if chosen else '#222222'), ('width', 3 if chosen else 1),
                                ('xs', [p[0] for p in marker.outline]), ('ys', [p[1] for p in marker.outline])):
@@ -269,10 +270,12 @@ class MapDrawings:
 class MapEditor:
     PERIOD_MS = 300
 
-    def __init__(self, map_widget, store, move=None, stop=None, files=True):
+    def __init__(self, map_widget, store, move=None, stop=None, files=True, put_away=None):
         """move(pose): drives there, raises Refused if not. None: "Move to pose" is shown but cannot be used.
+        put_away(marker): puts that object into the closest container, raises Refused if not. None: as with move.
         files: with "Save as" and "Open". Not in the panel, there the drawings are saved with the map."""
         self.map, self.store, self.move, self.stop = map_widget, store, move, stop
+        self.put_away = put_away
         self.selected = None               # id of a pose, an area or a marker
         self.shown = None                  # (revision, selected) on the screen
         self.filling = False               # the pose list is being filled: what it selects then is not a choice
@@ -307,6 +310,8 @@ class MapEditor:
                     item('Add object here', 'object_here', key=key)]
         empty_items = here()
         marker_items = [item('Delete marker', 'delete', key='marker')]
+        object_items = [item('Put into closest container', 'put_away', key='marker', disabled=put_away is None),
+                        *marker_items]
         rename = MenuItem(label='Rename area', action=CustomJS(
             args=dict(near=near, areas=self.areas, renamed=self.renamed), code=RENAME))
         area_items = [rename, item('Delete area', 'delete', key='area'), *here('area')]
@@ -320,7 +325,7 @@ class MapEditor:
         plot.context_menu = self.menu
         plot.js_on_event('mousemove', CustomJS(args=dict(
             poses=self.poses, areas=self.areas, near=near, menu=self.menu, pose_items=pose_items, area_items=area_items,
-            markers=self.markers, marker_items=marker_items, empty_items=empty_items,
+            markers=self.markers, marker_items=marker_items, object_items=object_items, empty_items=empty_items,
             x_range=plot.x_range, length=LENGTH), code=HOVER))
         plot.js_on_event('mousemove', CustomJS(args=dict(
             near=near, preview=preview, menu=self.menu, new_items=new_items, empty_items=empty_items,
@@ -472,6 +477,11 @@ class MapEditor:
             self.selected = marker.id
             if action == 'delete':
                 self.store.delete_marker(marker.id)
+            elif action == 'put_away' and self.put_away is not None:
+                try:
+                    self.put_away(marker)
+                except Refused as e:
+                    self.message.object = f'{e}.'
         self.update()
 
     def ended(self):

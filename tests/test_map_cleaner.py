@@ -5,7 +5,7 @@ from collections import deque
 
 import numpy as np
 
-from jetauto_panel.navigation.map_cleaner import NEEDED, MapCleaner, newest_placed
+from jetauto_panel.navigation.map_cleaner import NEEDED, MapCleaner, newest_placed, paint
 
 RES = 0.05
 ORIGIN = (-1.0, -2.0)
@@ -73,6 +73,18 @@ class Scans(unittest.TestCase):
         scans = deque([1, 2])
         self.assertIsNone(newest_placed(scans, lambda scan: None))
         self.assertEqual(list(scans), [1, 2])
+
+
+
+class Paint(unittest.TestCase):
+    def test_low_things_for_nav2(self):
+        grid = np.zeros((20, 30), np.int8)
+        grid[3, 4] = -1
+        painted = paint(grid, 0.05, (-0.5, -0.5), [[[0.01, 0.01], [0.11, 0.01], [0.11, 0.11], [0.01, 0.11]], [[0.52, 0.22]],
+                                                   [[9.0, 9.0], [9.1, 9.0], [9.1, 9.1]]])
+        self.assertEqual((painted == 100).sum(), 10)
+        self.assertEqual((painted[11, 11], painted[14, 20], painted[3, 4]), (100, 100, -1))
+        self.assertEqual((grid == 100).sum(), 0)
 
 
 if __name__ == '__main__':

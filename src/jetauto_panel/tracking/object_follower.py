@@ -45,7 +45,9 @@ class Update:
 
 class ObjectFollower:
     def __init__(self, node, rgb_topic='/depth_cam/rgb0/image_raw', info_topic='/depth_cam/rgb0/camera_info',
-                 odom_topic='/odom', servo_topic='/controller_manager/servo_states', depth_source=None):
+                 odom_topic='/odom', servo_topic='/controller_manager/servo_states', depth_source=None,
+                 state_node=None):
+        """state_node: receives odometry and servo positions, default: node. See StateNode in app.py."""
         self.node = node
         self.depth_source = depth_source or (lambda: None)
         self.listener = lambda update: None
@@ -62,8 +64,9 @@ class ObjectFollower:
         self.image_time = 0.0             # time.monotonic() of the newest image
         self.pose_time = 0.0
         node.create_subscription(CameraInfo, info_topic, self.on_info, NEWEST)
-        node.create_subscription(Odometry, odom_topic, self.on_odom, NEWEST)
-        node.create_subscription(ServoStateList, servo_topic, self.on_servos, NEWEST)
+        state_node = state_node or node
+        state_node.create_subscription(Odometry, odom_topic, self.on_odom, NEWEST)
+        state_node.create_subscription(ServoStateList, servo_topic, self.on_servos, NEWEST)
         node.create_subscription(Image, rgb_topic, self.on_image, NEWEST)
 
     # ------------------------------------------------------------------ inputs

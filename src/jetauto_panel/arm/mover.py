@@ -69,6 +69,7 @@ class ArmMover:
     SPEED_CLOSING = 750.0    # the last part of closing, where the fingers touch the object (75 steps per piece)
     PIECE = 0.1            # s
     BLOCKED = 14.0         # a servo that stays this far behind is blocked
+    SAGS = np.array([0.0, 0.0, 6.0, 0.0, 0.0])      # ... and so much more: servo 3 is 7 - 15 behind when nothing is in its way
     STOPPED = 130.0        # gripper: this far behind its command while closing = something stops it
     SQUEEZE = 90.0         # gripper: command this much further than where the fingers were stopped
     MAX_SAG = 12.0         # largest correction for a servo that does not quite reach its position
@@ -162,12 +163,16 @@ class ArmMover:
     SETTLE_FIRST = 0.15    # s after the last command, before the arm is looked at
     SETTLE_POLL = 0.08     # s between two looks, while it still moves
 
-    def settle(self, tolerance=1.5, correct=True):
+    NUDGE = 30.0           # a servo that is less than this behind may only have stopped a little early
+
+    def settle(self, tolerance=1.5, correct=True, nudge=False):
         """Waits until the arm stands still and corrects what the servos are off by.
 
         Looks as soon as the last command is over and returns if the arm is within `tolerance` of where it was sent.
         If it is not and two looks in a row show the same, it is not moving any more but sags (or is blocked): with
         `correct` the command is corrected by a soft move, otherwise (or if it stays off) it is blocked.
+        nudge: without `correct`, corrects once all the same before a servo that is a little behind counts as blocked.
+        Not on the way down to something: that would push on it.
         """
         with self.timing.measure('settling'):
             previous, corrections = None, 0
@@ -184,11 +189,13 @@ class ArmMover:
                 if not still:
                     self.wait(self.SETTLE_POLL, 'the arm to stand still')
                     continue
-                if (corrections >= 1 or not correct) and np.abs(off).max() > self.BLOCKED:
-                    worst = int(np.abs(off).argmax())
+                behind = (np.abs(off) - self.SAGS).max()
+                again = nudge and corrections == 0 and self.BLOCKED < behind <= self.NUDGE
+                if (corrections >= 1 or not correct) and not again and behind > self.BLOCKED:
+                    worst = int((np.abs(off) - self.SAGS).argmax())
                     raise MotionError(f'Servo {worst + 1} is blocked: sent {self.arm[worst] + self.sag[worst]:.0f}, '
                                       f'reads {real[worst]:.0f}')
-                if corrections >= 3 or not correct:
+                if corrections >= 3 or not correct and not again:
                     return
                 self.sag = np.clip(self.sag + off, -self.MAX_SAG, self.MAX_SAG)
                 # to the corrected command, softly
@@ -197,6 +204,20 @@ class ArmMover:
                 corrections += 1
                 previous = None
                 self.wait(0.1, 'the arm to stand still')
+
+    def behind(self, within, seconds):
+        """Waits until every servo is as near to its command as this, at most so long. Returns '' or which one is not: a servo
+        that is overloaded can ignore its commands without any message."""
+        end = time.monotonic() + seconds
+        while True:
+            real = self.read()
+            off = np.abs(self.arm - real)
+            if off.max() <= within:
+                return ''
+            if time.monotonic() > end:
+                worst = int(off.argmax())
+                return f'servo {worst + 1} was sent to {self.arm[worst]:.0f} but is at {real[worst]:.0f}'
+            self.wait(self.SETTLE_POLL)
 
     def move_gripper(self, pulse, speed=SPEED_GRIPPER):
         start = self.gripper

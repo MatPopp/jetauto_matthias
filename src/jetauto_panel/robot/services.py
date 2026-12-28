@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 SPECS = {
@@ -35,6 +36,9 @@ SPECS = {
         start_timeout=60.0,
     ),
 }
+
+# Programs of the vendor's bringup that the panel does not use. They take a core and part of the GPU
+UNUSED = r'/lib/example/(yolo_node|self_driving)( |$)'
 
 _started = []  # (name, process) of everything started by this script, in start order
 
@@ -182,6 +186,39 @@ def _stop_started():
             except ProcessLookupError:
                 break
     _started.clear()
+
+
+def _unused():
+    found = subprocess.run(['pgrep', '-f', UNUSED], capture_output=True, text=True).stdout
+    return [int(pid) for pid in found.split()]
+
+
+def stop_unused(seconds=60.0, find=_unused, kill=os.kill, clock=time.monotonic, sleep=time.sleep):
+    """Ends the programs in UNUSED, also those that bringup starts within the next seconds.
+
+    The vendor's software is not changed: the next start of bringup without the panel has them again.
+    """
+    first = {}                                 # process id -> time of its SIGINT
+    end = clock() + seconds
+    while clock() < end:
+        for pid in find():
+            try:
+                if pid not in first:
+                    _log(f'stopping process {pid} of the vendor, the panel does not use it')
+                    first[pid] = clock()
+                    kill(pid, signal.SIGINT)
+                elif clock() - first[pid] > 5.0:
+                    kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass                           # has just ended
+            except PermissionError:
+                _log(f'process {pid} belongs to another user, it goes on')
+                return
+        sleep(1.0)
+
+
+def stop_unused_in_background():
+    threading.Thread(target=stop_unused, name='stop_unused', daemon=True).start()
 
 
 def ensure_robot_services(bringup=True, kinematics=False):

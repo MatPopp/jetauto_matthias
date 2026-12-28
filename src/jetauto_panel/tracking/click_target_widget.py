@@ -40,8 +40,8 @@ class ClickTargetWidget:
     MOVING = 3.0              # servo steps the arm may move while the spot is calculated
 
     def __init__(self, arm_node, stream_src, depth_topic='/depth_cam/depth0/image_raw',
-                 info_topic='/depth_cam/rgb0/camera_info', depth_src=None):
-        """depth_src: URL of the colored depth picture, None = only the RGB picture."""
+                 info_topic='/depth_cam/rgb0/camera_info', depth_src=None, state_node=None):
+        """depth_src: URL of the colored depth picture, None = only the RGB picture. state_node: see ObjectFollower."""
         self.node = arm_node
         self.mover = ArmMover(arm_node)
         self.K = None
@@ -60,7 +60,7 @@ class ClickTargetWidget:
         arm_node.create_subscription(CameraInfo, info_topic, self.on_info, newest)
         arm_node.create_subscription(Image, depth_topic, self.on_depth, newest)
 
-        self.follower = ObjectFollower(arm_node, depth_source=self.depth_or_none)
+        self.follower = ObjectFollower(arm_node, depth_source=self.depth_or_none, state_node=state_node)
         self.follower.listener = self.on_follow
         self.follower.depth_age = self.depth_age
 
@@ -226,6 +226,15 @@ class ClickTargetWidget:
         except Exception as e:
             self.follower.stop()
             self.status.object = f'not following: {e}'
+
+    def end_following(self, clicks):
+        """Nothing needs the spot any more, and looking for it in every image takes a lot of the computer's power.
+        clicks: self.clicks when it was chosen; does nothing if there is a newer one."""
+        if clicks != self.clicks:
+            return
+        self.follower.stop()
+        self.mark_rim(None)
+        self.clear_crosshair()
 
     def on_follow(self, update):
         """Called for every camera image while an object is followed."""

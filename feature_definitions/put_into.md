@@ -93,7 +93,9 @@ If the arm reaches the container from where the robot stands, it does not drive.
    - Otherwise distance, height and direction are corrected. Opening and inside height stay as in the first measurement,
      because from nearby the inside is often hidden.
 3. The arm is raised to where it will be above the opening while the robot drives on. The robot does not come nearer than
-   33 cm to the rim until that is done.
+   33 cm to the rim until every servo is measured to be there (30 steps at most behind its command). If one is not, the arm
+   is sent there once more. If that does not help, it ends with the servo's number and the robot does not drive up. On
+   2026-12-28 servo 3 ignored its commands twice, and the robot pushed the gripper into the container.
 4. It stops with the rim 20 cm ahead of its middle (4 cm before its front), or 18 cm if the arm only gets over it from there.
    From the place on, the container is no obstacle for the lidar, what is in front of it still is.
 

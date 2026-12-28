@@ -104,6 +104,22 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.editor.selected, min(self.store.markers))
         self.assertIn('80 x 60 cm, 12 cm high', self.editor.title.object)
 
+    def test_put_into_closest_container(self):
+        asked = []
+        self.editor.put_away = asked.append
+        self.store.set_detections('search', [dict(id=1, kind='object', x=1, y=1), dict(id=2, kind='container', x=2, y=1)])
+        self.editor.update()
+        self.assertEqual(self.editor.markers.data['kind'], ['object', 'container'])        # which menu it gets
+        thing = next(iter(self.store.markers.values()))
+        self.editor.handle('put_away', thing.id)
+        self.assertEqual(asked, [thing])
+
+        def refuse(marker):
+            raise Refused('There is no container in the map')
+        self.editor.put_away = refuse
+        self.editor.handle('put_away', thing.id)
+        self.assertIn('no container', self.editor.message.object)
+
     def test_tap(self):
         pose = self.store.add_pose(1, 1, math.pi / 2)
         self.editor.tap(1.02, 1.3)                     # on the arrow, above its start

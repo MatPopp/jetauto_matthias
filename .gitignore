@@ -9,3 +9,4 @@ data/robot_model/
 node_modules/
 reports/truth_check/
 tests/.times.json
+logs/

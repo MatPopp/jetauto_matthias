@@ -8,6 +8,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -223,6 +224,45 @@ class Execution(unittest.TestCase):
         w.mover.settle()
         self.assertLess(max(abs(self.arm.pos[i + 1] - (521, 361, 330, 72, 515)[i]) for i in range(5)), 2)
         self.assertGreater(abs(w.mover.sag).max(), 1)
+
+    def test_a_servo_that_stops_a_little_early_is_nudged(self):
+        goal = (521, 361, 330, 72, 515)
+        for short, fails in ((24, False), (60, True)):
+            w = self.make()
+            w.mover.start()
+            w.mover.move(goal)
+            self.arm.pos[3] = 330.0 - short                  # stands there until the next command
+            if fails:
+                with self.assertRaisesRegex(Exception, 'Servo 3 is blocked'):
+                    w.mover.settle(tolerance=8, correct=False, nudge=True)
+            else:
+                w.mover.settle(tolerance=8, correct=False, nudge=True)
+                self.assertLess(abs(self.arm.pos[3] - 330), 8)
+            self.arm.pos[3] = 330.0 - short
+            with self.assertRaisesRegex(Exception, 'blocked'):          # as on the way down to an object
+                w.mover.settle(tolerance=8, correct=False)
+
+    def test_the_usual_sag_of_servo_3_is_not_blocked(self):
+        w = self.make()
+        w.mover.start()
+        w.mover.move((521, 361, 330, 72, 515))
+        self.arm.pos[3] = 330.0 - 16
+        w.mover.settle(tolerance=8, correct=False)
+        self.arm.pos[2] = 361.0 - 16                                # any other servo is
+        with self.assertRaisesRegex(Exception, 'Servo 2 is blocked'):
+            w.mover.settle(tolerance=8, correct=False)
+
+    def test_never_sends_the_shoulder_past_its_end_stop(self):
+        """The place and pose of 2026-12-28, 08:33: the arm was sent to 68 and stopped at 80."""
+        beyond = np.array([531.0, 68.0, 490.0, 212.0, 492.0])
+        tips, closing = geo.tip_position(beyond, 30), geo.gripper_pose(beyond)[:3, 1]
+        tilts = [t for t in range(-10, 31, 5) if geo.solve(tips, closing, t, 30, IMAGING) is not None]
+        self.assertTrue(tilts, 'another tilt gets there')
+        for t in tilts:
+            self.assertGreaterEqual(geo.solve(tips, closing, t, 30, IMAGING)[1], geo.SHOULDER_MIN)
+        with mock.patch.object(geo, 'SHOULDER_MIN', geo.SERVO_MIN):
+            self.assertTrue(any(geo.solve(tips, closing, t, 30, beyond)[1] < 80 for t in (0, 5)
+                                if geo.solve(tips, closing, t, 30, beyond) is not None))
 
     def test_closing_fast_before_the_object(self):
         def closing_reads(expected):

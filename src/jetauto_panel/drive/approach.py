@@ -64,6 +64,8 @@ class Limits:
     blocked_time: float = 1.0        # s standing in front of an obstacle until it gives up
     lost_slow: float = 0.5           # speed factor while the object is not seen
     lost_limit: float = 3.0          # s without seeing it until it gives up
+    blind: float = 0.30              # m to go when it was last seen: from there on odometry is good enough to finish
+    blind_limit: float = 10.0        # s without seeing it until it gives up there, too
     lidar_max_age: float = 0.5       # s
 
 
@@ -228,6 +230,7 @@ class Approach:
         self.finished = False
         self.sent = []                   # (dt, vx, vy, wz) of the last `delay` seconds: commanded, but not done yet
         self.driving = self.turning = False
+        self.lost_at = None              # distance to go when the object was last seen, while it is not seen
         self.half = None                 # distance to go at which the turn should be done (half of the first one)
 
     def stop_axes(self):
@@ -248,13 +251,18 @@ class Approach:
             return self.end('Stopped: the position of the object is not known')
         if points is None or lidar_age > L.lidar_max_age:
             return self.end('Stopped: no current lidar data')
-        if lost_for > L.lost_limit:
-            return self.end(f'Stopped: the object was not seen for {L.lost_limit:.0f} s')
-
         tx, ty = target
         distance, bearing = math.hypot(tx, ty), math.atan2(ty, tx)
         goal_distance, goal_bearing = math.hypot(*GOAL), math.atan2(GOAL[1], GOAL[0])
         error, turn = distance - goal_distance, bearing - goal_bearing
+        if seen:
+            self.lost_at = None
+        elif self.lost_at is None:
+            self.lost_at = error
+        blind = self.lost_at is not None and self.lost_at <= L.blind
+        limit = L.blind_limit if blind else L.lost_limit
+        if lost_for > limit:
+            return self.end(f'Stopped: the object was not seen for {limit:.0f} s')
         if distance > MAX_DISTANCE:
             return self.end(f'Stopped: the object is {distance:.1f} m away, more than {MAX_DISTANCE:.0f} m')
         if error < -L.too_close:
@@ -333,4 +341,5 @@ class Approach:
         else:
             self.settled = 0.0
         return Command(vx, vy, wz, text or f'Driving: {error * 100:.0f} cm to go, '
-                                           f'{math.degrees(turn):+.0f} deg to turn' + ('' if seen else ', object not seen'))
+                                           f'{math.degrees(turn):+.0f} deg to turn' +
+                                           ('' if seen else ', object not seen, by odometry' if blind else ', object not seen'))

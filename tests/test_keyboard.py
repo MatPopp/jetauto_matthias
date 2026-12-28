@@ -150,6 +150,40 @@ class Motion(unittest.TestCase):
             self.assertLessEqual(fastest, 0.05 + 1e-9)
 
 
+    def test_wheels_start_at_a_speed_that_moves_them(self):
+        for amount in (0.03, 0.1, 0.4, -0.6):
+            f, total, speeds = Follow(1.0, 1.0, 0.28), 0.0, []
+            f.add(amount)
+            for _ in range(100):
+                total += f.step(0.05)
+                speeds.append(abs(f.speed))
+            self.assertGreaterEqual(speeds[0], 0.28)
+            self.assertFalse([v for v in speeds if 0 < v < 0.28 - 1e-9])
+            self.assertEqual(speeds[-1], 0.0)
+            self.assertAlmostEqual(total, amount, delta=0.28 * 0.05)
+            self.assertAlmostEqual(total + f.pending, amount, 6)            # the rest is not lost
+            self.assertLessEqual(max(speeds), 1.0)
+
+    def test_small_turns_add_up(self):
+        f, total = Follow(1.0, 1.0, 0.28), 0.0
+        for _ in range(40):
+            f.add(0.005)
+            total += f.step(0.05)
+        self.assertAlmostEqual(total, 0.2, delta=0.03)
+
+    def test_turning_back(self):
+        f = Follow(1.0, 1.0, 0.28)
+        f.add(0.5)
+        for _ in range(6):
+            f.step(0.05)
+        f.clear()
+        f.add(-0.3)
+        for _ in range(100):
+            f.step(0.05)
+        self.assertEqual(f.speed, 0.0)
+        self.assertLess(abs(f.pending), 0.028)
+
+
 class Way(unittest.TestCase):
     way = tilt.Way(FLOOR)
 
@@ -442,6 +476,45 @@ class Mode(unittest.TestCase):
         self.mode.report({'run': 'b', 'keys': ['KeyW']})
         self.assertEqual(self.mode.run_id, 'a')
         self.assertIn('Another page', self.states[-1][2])
+
+
+class LateLoop(unittest.TestCase):
+    make, page = Mode.make, Mode.page
+
+    def late(self, seconds):
+        """The robot drives, then one cycle of the loop takes so long."""
+        self.make()
+        page = self.page()
+        page.hold('KeyW', seconds=1.2)
+        self.assertGreater(self.drive.now[0], 0.1)
+        drive, waited = self.mode.drive, []
+
+        def slow(*args):
+            if not waited:
+                waited.append(time.monotonic())
+                time.sleep(seconds)
+            return drive(*args)
+        self.mode.drive = slow
+        end = time.monotonic() + seconds + 1.0
+        while time.monotonic() < end:
+            page.hold('KeyW', seconds=0.05)
+        return waited[0]
+
+    def test_a_short_one_stops_the_chassis_and_goes_on(self):
+        began = self.late(0.6)
+        meanwhile = [v[1] for v in self.drive.log if began + 0.35 < v[0] < began + 0.55]
+        self.assertTrue(meanwhile and not any(meanwhile))
+        after = [v[1] for v in self.drive.log if v[0] > began + 0.72]
+        self.assertLess(after[0], 0.12, 'speeds up from zero')
+        self.assertGreater(after[-1], 0.1)
+        self.assertTrue(self.mode.driving_by_hand)
+        self.mode.stop('test')
+
+    def test_a_long_one_ends_it(self):
+        self.late(2.4)
+        self.assertFalse(self.mode.driving_by_hand)
+        self.assertIn('stalled', self.states[-1][2])
+        self.assertFalse(any(self.drive.now))
 
 
 class Job:

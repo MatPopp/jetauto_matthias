@@ -60,12 +60,14 @@ class SearchControl:
                     self.on, self.note = False, f'The search has ended by itself, see {self.log}'
                 self.process, self.ending = None, None
             if self.on and self.process is None:
+                # One thread for numpy: several cost seven times the processor time and are not faster (search/floor.py)
+                one_thread = dict(OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
                 paths = [str(ROOT / 'src'), os.environ.get('PYTHONPATH', '')]
                 with open(self.log, 'w') as log:
                     self.process = self.popen(
                         [PYTHON, '-m', 'jetauto_panel.search.search_node', '--on', '--parent', str(os.getpid())],
                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True,    # not ended by Ctrl+C here
-                        env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, paths))))
+                        env=dict(os.environ, **one_thread, PYTHONPATH=os.pathsep.join(filter(None, paths))))
             elif not self.on and self.process is not None and self.ending is None:
                 self.ending = self.clock()
                 self.process.send_signal(signal.SIGINT)
@@ -114,6 +116,14 @@ class SearchControl:
         with self.store.lock:
             kinds = [m.kind for m in self.store.markers.values() if m.source == SOURCE]
         return kinds.count('object'), kinds.count('container')
+
+    def deleted(self):
+        """Number of things that are not shown because they, or what lay in their place before, were deleted by hand."""
+        with self.store.lock:
+            return 0 if self.store.hidden else sum(source == SOURCE for source, key in self.store.deleted)
+
+    def show_deleted(self):
+        self.store.restore_deleted(SOURCE)
 
     def text(self):
         objects, containers = self.count()

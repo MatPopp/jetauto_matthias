@@ -21,8 +21,12 @@ def ramp(speed, target, top, dt, down_time=DOWN_TIME):
 class Follow:
     """Turns by an angle (or any distance) that has been asked for, with the ramps, and stops there."""
 
-    def __init__(self, top, most):
-        self.top, self.most = top, most      # top speed, most that can be pending
+    START = 0.1          # s: with `least`, what would take less than this at that speed waits until more is asked for
+
+    def __init__(self, top, most, least=0.0):
+        """least: slower does not move the wheels. It then starts at that speed and never asks for less; a rest that is
+        too small for it is kept for the next time."""
+        self.top, self.most, self.least = top, most, least      # top speed, most that can be pending
         self.pending, self.speed = 0.0, 0.0
 
     def add(self, amount):
@@ -34,6 +38,8 @@ class Follow:
     def step(self, dt):
         """How far to move in this cycle."""
         rest = abs(self.pending)
+        if self.least:
+            return self.step_wheels(rest, dt)
         wanted = math.copysign(min(self.top, math.sqrt(2 * self.top / DOWN_TIME * rest), 10 * rest), self.pending)
         self.speed = ramp(self.speed, wanted, self.top, dt)
         moved = self.speed * dt
@@ -42,4 +48,18 @@ class Follow:
                 moved, self.speed, self.pending = self.pending, 0.0, 0.0
             else:
                 self.pending -= moved
+        return moved
+
+    def step_wheels(self, rest, dt):
+        if rest < self.least * (self.START if self.speed == 0.0 else dt / 2):
+            wanted = 0.0
+        else:
+            wanted = math.copysign(min(self.top, math.sqrt(2 * self.top / DOWN_TIME * rest), 10 * rest), self.pending)
+            wanted = math.copysign(max(abs(wanted), self.least), wanted)
+        self.speed = ramp(self.speed, wanted, self.top, dt)
+        if abs(self.speed) < self.least:                 # start at once, or stop at once
+            self.speed = 0.0 if self.speed * wanted < 0 or not wanted else math.copysign(self.least, wanted)
+        moved = self.speed * dt
+        if self.pending:                                 # else it was cleared and only brakes
+            self.pending -= moved
         return moved

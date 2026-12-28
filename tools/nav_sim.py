@@ -8,6 +8,7 @@ It refuses to run on the robot's own ROS domain (0). The room: 6 x 5 m with a bo
 its speeds 0.2 s late and ignores speeds below 4 cm/s, as measured on the robot.
 """
 import argparse
+import json
 import math
 import os
 import subprocess
@@ -26,12 +27,13 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Float32MultiArray
+from std_msgs.msg import Float32MultiArray, String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src'))
 from jetauto_panel.drive.approach import LIDAR_POSITION                       # noqa: E402
+from jetauto_panel.navigation.map_cleaner import THINGS                         # noqa: E402
 from jetauto_panel.navigation.nav_relay import HEARTBEAT                      # noqa: E402
 
 RES, LOW, SIZE = 0.05, (-1.0, -2.5), (120, 100)              # map: cells of 5 cm, lower left corner, 6 x 5 m
@@ -46,6 +48,9 @@ GOALS = [('0.5 m ahead', (0, 0, 0), (0.5, 0.0, 0.0)),
          ('around the box, turned back', (0, -0.2, 0), (3.2, 0.3, math.pi)),
          ('past a box that is not in the map', (0.5, 1.4, 0), (3.5, 1.4, 0.0))]
 NEW_BOX_GOAL = len(GOALS) - 1
+THING_GOAL = len(GOALS)
+THING = [[0.9, 1.35], [1.0, 1.35], [1.0, 1.45], [0.9, 1.45]]   # too low for the lidar, on the straight way
+GOALS.append(('around a low thing that only the panel knows', (0.0, 1.4, 0), (2.0, 1.4, 0.0)))
 GOALS.append(('a leftover in the map, the robot stands on it', (0.0, 1.4, 0), (3.5, 1.4, 0.0)))
 LEFTOVERS = [(0.0, 0.15, 1.35, 1.45), (1.9, 2.0, 1.1, 1.7)]   # under the robot, and across its way
 
@@ -94,6 +99,7 @@ class Robot(Node):
         self.static.sendTransform(lidar)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.map = self.create_publisher(OccupancyGrid, 'map', latched)
+        self.things = self.create_publisher(String, THINGS, latched)
         self.publish_map()
         self.create_timer(self.DT, self.step)
         self.create_timer(0.1, self.publish_scan)
@@ -261,6 +267,7 @@ def main():
             if number == len(GOALS) - 1:
                 robot.grid = room((BOX, *LEFTOVERS))
                 robot.publish_map()
+            robot.things.publish(String(data=json.dumps([THING] if number == THING_GOAL else [])))
             robot.wanted = np.zeros(3)
             spin_until(robot, lambda: False, 2.0)
             message = NavigateToPose.Goal()
@@ -280,6 +287,9 @@ def main():
                 else:
                     handle.cancel_goal_async()
             report(name, goal, robot.trace or [(0, *robot.pose, 0, 0, 0, 0)], ok, time.monotonic() - begin)
+            if number == THING_GOAL and robot.trace:
+                t = np.array(robot.trace)
+                print(f'  the thing was {np.hypot(t[:, 1] - 0.95, t[:, 2] - 1.4).min() * 100:.0f} cm from the middle of the robot')
             robot.trace = None
         if args.only is None or args.only == len(GOALS):
             robot.stand()

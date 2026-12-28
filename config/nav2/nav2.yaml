@@ -171,7 +171,7 @@ global_costmap:
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_subscribe_transient_local: true
-        map_topic: /map_nav         # /map without what the lidar looks through (navigation/map_cleaner.py)
+        map_topic: /map_drive       # the map as shown, with the low things to avoid (navigation/map_cleaner.py)
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         observation_sources: scan

@@ -18,12 +18,17 @@ the web video server forwards it as it is (stream type ros_compressed), without 
     http://<robot>:8080/stream?topic=/depth_cam/depth0/image_colorized&type=ros_compressed
 
     python -m jetauto_panel.robot.depth_colorizer
+
+The panel starts it as a process of its own, with --no-service-check and --parent PID (ends when that process does).
 """
 import array
+import os
+import sys
 
 import cv2
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 from sensor_msgs.msg import CompressedImage, Image
@@ -120,9 +125,14 @@ class DepthColorizer(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = DepthColorizer()
+    if '--parent' in sys.argv:
+        parent = int(sys.argv[sys.argv.index('--parent') + 1])
+        node.create_timer(2.0, lambda: os.getppid() == parent or rclpy.try_shutdown())
+    executor = SingleThreadedExecutor()        # of its own: the one of rclpy.spin() hangs when a timer shuts down
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
@@ -130,6 +140,7 @@ def main(args=None):
 
 
 if __name__ == '__main__':
-    from jetauto_panel.robot.services import ensure_robot_services
-    ensure_robot_services()  # camera driver
+    if '--no-service-check' not in sys.argv:
+        from jetauto_panel.robot.services import ensure_robot_services
+        ensure_robot_services()  # camera driver
     main()

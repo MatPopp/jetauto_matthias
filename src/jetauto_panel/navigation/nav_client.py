@@ -1,4 +1,5 @@
 """ROS side of "Move to pose": the goal for Nav2, the path it plans and the heartbeat for the relay (nav_relay.py)."""
+import json
 import math
 import threading
 
@@ -7,9 +8,11 @@ from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import Path
 from rclpy.action import ActionClient
 from rclpy.node import Node
-from std_msgs.msg import Float32MultiArray
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import Float32MultiArray, String
 from std_srvs.srv import Trigger
 
+from jetauto_panel.navigation.map_cleaner import THINGS
 from jetauto_panel.navigation.map_source import MAP
 from jetauto_panel.navigation.nav_relay import HEARTBEAT
 
@@ -25,6 +28,8 @@ class NavClient(Node):
         self.heartbeat = self.create_publisher(Float32MultiArray, HEARTBEAT, 10)
         self.create_subscription(Path, '/plan', self.on_path, 10)
         self.speeds = self.create_publisher(Twist, 'nav/cmd_vel', 10)      # for the final step, as Nav2 does it
+        self.things = self.create_publisher(String, THINGS, QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.number = 0            # of the goal that counts, replies for older ones are dropped
         self.goal_handle = None
         self.result = None         # None while it drives, ARRIVED or what went wrong
@@ -77,6 +82,10 @@ class NavClient(Node):
         msg = Twist()
         msg.linear.x, msg.linear.y, msg.angular.z = float(vx), float(vy), float(wz)
         self.speeds.publish(msg)
+
+    def avoid(self, outlines):
+        """Things on the floor that the lidar does not see, [[[x, y], ...], ...] in the map: Nav2 plans around them."""
+        self.things.publish(String(data=json.dumps(outlines)))
 
     def beat(self, data):
         self.heartbeat.publish(Float32MultiArray(data=[float(v) for v in data]))

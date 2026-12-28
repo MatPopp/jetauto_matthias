@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.arm.mover import Refused
+from jetauto_panel.arm.mover import MotionError, Refused
 from jetauto_panel.arm.profile import profile
 from jetauto_panel.grip.action import PutAction
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
@@ -29,6 +29,8 @@ from jetauto_panel.drive.approach import MAX_DISTANCE
 BEFORE = 600.0           # mm before the rim it passes, square to it. There it looks again and raises the arm
 NEAREST = 400.0          # ... or here, if it is nearer already
 WAITS = 330.0            # mm before the rim: not nearer until the arm is raised
+RAISED = 30.0            # servo steps: this near to where it was sent counts as raised. Servo 3 is up to 18 behind up there
+RAISING = 0.8            # s after the last command until it has to be there
 LOOK_AGAIN = 700.0       # mm: a rim that was nearer when it was clicked is known well enough
 OFF = 60.0               # mm the second look may differ from the first
 HELD_THINGS = 260.0      # mm from the camera: nearer readings belong to the held object
@@ -104,10 +106,10 @@ class PutInto(PutAction):
     def log_input(self, what, rim):
         """What the planner gets, so that a slow or failed plan can be calculated again elsewhere."""
         grip, held = self.grip, self.grip.held
-        data = {'rim': {k: v for k, v in vars(rim).items() if k != 'pixels'},
-                'arm': None if grip.mover.arm is None else [round(float(v), 1) for v in grip.mover.arm],
+        data = {'arm': None if grip.mover.arm is None else [round(float(v), 1) for v in grip.mover.arm],
                 'held': {'width': held.grip['width'], 'tilt': held.tilt, 'top': held.top, 'target': held.target,
-                         'path': held.path[1:]}}
+                         'path': held.path[1:]},
+                'rim': {k: v for k, v in vars(rim).items() if k != 'pixels'}}       # last: panel.log cuts long messages
         grip.node.get_logger().info(f'Put into input ({what}): ' + json.dumps(
             data, default=lambda v: v.tolist() if hasattr(v, 'tolist') else str(v)))
 
@@ -167,8 +169,16 @@ class PutInto(PutAction):
             mover.start()
             if self.other_height:
                 self.where_to_stand()
-            grip.travel(self.raised_plan.path[0], self.raised_plan.grip['width'], settle=False)
-            self.raised.set()
+            # Measured, not only sent: with a servo that did not move, the robot has pushed the gripper into the container
+            for _ in range(2):
+                grip.travel(self.raised_plan.path[0], self.raised_plan.grip['width'], settle=False)
+                behind = mover.behind(RAISED, RAISING)
+                if not behind:
+                    self.raised.set()
+                    return
+                grip.node.get_logger().warning(f'The arm is not raised: {behind}')
+                mover.start()                   # from where it really is
+            raise MotionError(f'Not put in: the arm does not get up, {behind}. The robot has not driven up to the container')
         except Exception as e:
             self.trouble = e
 
@@ -178,10 +188,11 @@ class PutInto(PutAction):
         if self.rim.distance < LOOK_AGAIN or odometry.K is None:
             return
         try:
+            # The robot drives: first where it is, else the rim is too far away by what it drives until the image is there
+            now, then = odometry.pose, self.pose_at_image()
             depth, pulses = odometry.depth_source(), odometry.pulses
             if depth is None or pulses is None:
                 raise NoRim('no current depth image')
-            now, then = odometry.pose, self.pose_at_image()
             point = (*expected.place(0.0, expected.sidewards()), geo.FLOOR_Z + expected.height)
             pixel = geo.project(point, pulses, odometry.K)
             image = getattr(odometry, 'image', None)

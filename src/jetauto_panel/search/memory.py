@@ -128,7 +128,7 @@ class Memory:
             s = Sighting(o['kind'], np.array([o['x'], o['y']], float), np.array(o['outline'], float), tuple(o['size']),
                          o['height'], 1.0, 0.0, True)
             self.entries.append(Entry(int(o['id']), s.kind, s.center, s.outline, s.size, s.height, seen=SEEN,
-                                      views={KNOWN: s}, recent=[s]))
+                                      views={KNOWN: s}, recent=[s] * SEEN))      # one bad view must not change it
 
     def clear(self):
         """A new map: the old positions mean nothing in it."""
