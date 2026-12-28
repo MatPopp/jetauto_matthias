@@ -50,7 +50,8 @@ class GripWidget:
         self.empty_reason = 'nothing has been gripped since the panel was started'
         self.driven = False            # robot has driven since the image
         self.stop_hooks = []           # called before the arm is used or stopped here (e.g. to end "Look Here")
-        self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach
+        self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach or badly placed
+        self.best_from_here = None     # the plan it came back with: not tried again
         self.on_stop = []              # called by STOP only
 
         self.capture_client = arm_node.create_client(Trigger, '/grip_suggestion/capture',
@@ -318,12 +319,15 @@ class GripWidget:
         return plan
 
     def reachable(self, plan):
-        """`plan`, or if the arm cannot do it from here, the one after driving closer (grip/drive_closer.py)."""
-        if not plan.problem:
-            return plan
+        """`plan`, or if it is not good from here, the one after driving to a better place (grip/drive_closer.py)."""
         if self.drive_closer is None:
-            raise Refused(f'Object {self.select.value + 1}: {plan.problem}')
-        return self.drive_closer(plan)
+            if plan.problem:
+                raise Refused(f'Object {self.select.value + 1}: {plan.problem}')
+            return plan
+        if plan is self.hovering or plan is self.best_from_here or not self.drive_closer.wanted(plan):
+            return plan
+        self.best_from_here = self.drive_closer(plan)
+        return self.best_from_here
 
     def let_go(self, reason):
         """Nothing is held any more."""

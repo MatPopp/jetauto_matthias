@@ -78,10 +78,11 @@ The rating only orders the candidates and colours them. Every grip is tried, als
 
 A surface that fills more than 30 % of the image (floor, table) is not chosen by "Grip Object".
 
-## Out of reach (`grip/drive_closer.py`)
+## Out of reach, or too far beside the best place (`grip/drive_closer.py`)
 
-If the arm has no way to the grip from where the robot stands, "Grip", "Go above" and "Grip Object" first move the
-robot:
+If the arm has no way to the grip from where the robot stands, or the grip is more than 5 cm beside the spot where the
+camera looks in the imaging position (there gripping works best), "Grip", "Go above", "Grip Object" and "Put into closest
+container" first move the robot:
 
 1. The arm goes to the imaging position, if it is not there.
 2. If the object is more than 2 cm nearer than the spot the camera looks at, the robot backs off in a straight line,
@@ -89,8 +90,11 @@ robot:
 3. The robot drives until the object is at that spot (around obstacles, as "Put down here").
 4. A new image is taken and the object nearest to the old place is planned again.
 
-This is tried once. STOP and a touched joystick end it.
+This is tried once. STOP and a touched joystick end it. If the robot cannot move there (something is in the way) but the
+arm reaches the object, a new image is taken and it grips from where it stands.
 
+- [ ] Accepted on the robot: an object 7 cm beside the middle of the picture is gripped after the robot has moved, so that it
+  lies in the middle.
 - [ ] Accepted on the robot: an object shown gray in the list is gripped after the robot has driven closer.
 
 ## How deep the fingers go (`grip/plan.py`)

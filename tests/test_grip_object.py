@@ -19,6 +19,7 @@ try:
     from jetauto_panel.grip import grip_widget as gw
     from jetauto_panel.grip import grip_object as go
     from jetauto_panel.grip.drive_closer import DriveCloser
+    from jetauto_panel.drive.takeover import JOYSTICK
 except ImportError:
     gw = go = None
 
@@ -193,6 +194,51 @@ class Chain(unittest.TestCase):
         self.assertEqual(len(drives), 1)
         np.testing.assert_allclose(drives[0][0], (0.30, 0.0), atol=0.005)
         self.assertTrue(drives[0][1])
+
+    def beside(self, ok, reason='Arrived', at=(200, -60)):
+        """The clicked object is within reach, but 8 cm beside the best place. The robot moves so that it is there, or not."""
+        drives = []
+
+        def closer(test, follower, folder):
+            def drive(spot, cancelled, say, object_there=False):
+                drives.append(spot)
+                x, y = (210, 10) if ok else at
+                if ok:
+                    follower.pose = ot.OdomPose(at[0] - x, at[1] - y, 0)
+                image = np.zeros((400, 640), np.uint16)
+                u, v = pixel_of((x, y, geo.FLOOR_Z + 25), IMAGING)
+                cv2.circle(image, (int(u), int(v)), 14, 1, -1)
+                cv2.imwrite(os.path.join(folder, 'labels.png'), image)
+                grip = dict(grip_at(x, y, 25, 25), object_index=0)
+                test.w.capture_client = FakeCapture({'folder': folder, 'fx': float(K[0, 0]), 'grips': [grip],
+                                                     'nearest_depth': None})
+                return ok, reason
+            test.w.drive_closer = DriveCloser(test.w, types.SimpleNamespace(drive=drive), follower)
+            test.w.drive_closer.SETTLE = 0.05
+        return self.make((*at, geo.FLOOR_Z + 25), objects=((*at, 25, 25),), closer=closer), drives
+
+    def test_moves_if_the_object_is_too_far_beside_the_best_place(self):
+        text, drives = self.beside(ok=True)
+        self.assertIn('Holding', text, self.texts)
+        self.assertEqual(len(drives), 1)
+        np.testing.assert_allclose(self.w.held.top[:2], (210, 10), atol=5)
+
+    def test_grips_from_here_if_it_cannot_move(self):
+        text, drives = self.beside(ok=False, reason='Stopped: there is no free way to the spot')
+        self.assertIn('Holding', text, self.texts)
+        self.assertEqual(len(drives), 1)                            # not tried again
+        np.testing.assert_allclose(self.w.held.top[:2], (200, -60), atol=5)
+
+    def test_a_joystick_ends_it_also_then(self):
+        text, _ = self.beside(ok=False, reason=JOYSTICK)
+        self.assertIn('not gripped', text)
+        self.assertIsNone(self.w.held)
+
+    def test_does_not_move_for_a_few_cm(self):
+        for at in ((190, 10), (250, 10), (210, -30)):
+            text, drives = self.beside(ok=True, at=at)
+            self.assertEqual(drives, [], at)
+            self.assertIn('Holding', text)
 
     def test_a_failed_drive_means_no_grip(self):
         text = self.make((190, 10, geo.FLOOR_Z + 29), drive_ok=False)
