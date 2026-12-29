@@ -36,6 +36,8 @@ SAME_DIRECTION, VIEWS = 9, 60          # so many views are kept of each, and of 
 AGREE, MOVED = 5, 0.08       # the newest views count alone, m: against older ones that show an edge so far beside
 CLOSE = 0.33                 # m from its edge: from nearer the camera sees only a part of a container, over its rim
 PART = 0.4                   # share of the area of the mark: a view that is cut off and smaller shows only a part, too
+EXCEEDS = 0.06           # m a view that is cut off may be larger than the box, else it shows two in one
+INTO, FURTHER = 0.1, 0.02          # share of a container that lies in another one: at most, and not further in with one view
 GROWS, ALIKE = 0.10, 0.06    # m a mark becomes larger at once: only if the next image shows it, too, and so large
 FOLLOWS = 1.5            # m around a box: the things there move with it if the lidar sees it somewhere else, since the map has moved then
 PLACE = 15                # so many of the newest views tell where a box is
@@ -128,6 +130,7 @@ class Entry:
     empty: int = 0
     views: list = field(default_factory=list)          # of a container: sightings from all directions, the newest last
     recent: list = field(default_factory=list)         # the last whole sightings
+    sizes: list = field(default_factory=list)          # of a box: the views for its size, wherever it was seen
     larger: tuple = None                               # size that one image alone has shown
     last: int = 0                                      # number of the image in which it was seen last
 
@@ -140,7 +143,7 @@ class Entry:
     def add(self, s):
         self.seen += 1
         self.empty = 0
-        if self.kind == CONTAINER and self.views and self.shows_a_part(s):
+        if self.kind == CONTAINER and self.views and (self.shows_a_part(s) or self.shows_two(s)):
             return
         if self.kind == CONTAINER and (s.whole or s.cut):
             self.look_at_edges(s)
@@ -170,6 +173,7 @@ class Entry:
             now, sure = edges(self.views, axes)
             views = [v for v in views if not differs(v, now, sure, axes)]
         self.views = (views + self.views)[-VIEWS:]
+        self.sizes = (other.sizes + self.sizes)[-VIEWS:]
 
     def shift(self, way):
         """The map has moved, or the thing: with all that is known about where it is."""
@@ -181,7 +185,17 @@ class Entry:
 
     def shows_a_part(self, s):
         """Seen in use on 2026-12-29: while the robot stood at the rim, a strip of 46 x 12 cm became the mark of a box of 50 x 33."""
+        if s.cut and not s.box and self.sizes:               # a corner of a box, cut off at a slant
+            return True
         return s.to_edge < CLOSE or bool(s.cut) and area(s.outline) < PART * area(self.outline)
+
+    def shows_two(self, s):
+        """Over the edge of one box the other one was seen, both in one outline, while the robot stood there for 5 s. The mark of the box behind
+        moved 28 cm, onto the box in front (2026-12-30, 102.7 s)."""
+        return bool(s.cut and self.sizes) and s.box and bool((np.subtract(s.size, self.size) > EXCEEDS).any())
+
+    def state(self):
+        return self.outline, self.center, self.size, self.views, self.larger, self.sizes
 
     def look_at_edges(self, s):
         """Every edge is where most of the views that show it have it. A view may be cut off at the edge of the image, and one from a
@@ -199,11 +213,17 @@ class Entry:
             self.views = [v for v in self.views if v is not worst]
         axes = self.axes()
         (low, high), _ = edges(self.views, axes)
-        size = usual_size(self.views, axes)
+        if s.box and (s.whole or s.known):
+            self.sizes = [*self.sizes, s][-VIEWS:]
+            new = [v for v in self.sizes if not v.known][-AGREE:]
+            size = usual_size(self.sizes, axes)
+            if len(new) == AGREE and size is not None and all((np.abs(np.ptp(v.outline @ axes.T, axis=0) - size) > MOVED).any() for v in new):
+                self.sizes = new                             # another box
+        size = usual_size(self.sizes, axes) if 2 * sum(r.box for r in self.recent) >= len(self.recent) else None
         if size is not None:
             low, high = place_of_size(self.views, axes, size)
         best = min(self.views, key=lambda v: (v.known, not v.box, 'left' in v.cut or 'right' in v.cut, v.distance))
-        if best.box:
+        if best.box or size is not None:
             outline = np.array([low, (high[0], low[1]), high, (low[0], high[1])])
         else:
             outline = best.outline @ axes.T
@@ -220,7 +240,7 @@ class Entry:
 
     def axes(self):
         """Directions of the sides (rows), from the views that show it as a box."""
-        good = [v for v in self.views if v.box and not v.known] or [v for v in self.views if not v.known] or self.views
+        good = [v for v in self.views if v.box and not v.known] or [v for v in self.sizes if not v.known] or [v for v in self.views if not v.known] or self.views
         nearest = sorted(good, key=lambda v: v.distance)[:9]
         around = sum(np.exp(4j * v.turned) / max(0.3, v.distance) ** 2 for v in nearest)           # the same every 90 deg
         turned = float(np.angle(around)) / 4
@@ -322,7 +342,8 @@ class Memory:
             s = Sighting(o['kind'], np.array([o['x'], o['y']], float), np.array(o['outline'], float), tuple(o['size']),
                          o['height'], 1.0, 0.0, True, known=True)
             self.entries.append(Entry(int(o['id']), s.kind, s.center, s.outline, s.size, s.height, seen=SEEN,
-                                      views=[s], recent=[s] * SEEN))      # one bad view must not change it
+                                      views=[s], recent=[s] * SEEN,      # one bad view must not change it
+                                      sizes=[s] if s.box and s.kind == CONTAINER else []))
 
     def clear(self):
         """A new map: the old positions mean nothing in it."""
@@ -342,7 +363,7 @@ class Memory:
             sightings = see()
         pairs = self._pair(sightings)
         for i, entry in pairs.items():
-            entry.add(sightings[i])
+            self._add(entry, sightings[i])
         for i, s in enumerate(sightings):
             if i not in pairs and s.whole and s.real and not self._inside_container(s):
                 entry = Entry(self.next_id, s.kind, s.center, s.outline, s.size, s.height)
@@ -390,8 +411,8 @@ class Memory:
             if found is None or found[2] < 2:                # one wall alone does not tell where it is along it
                 continue
             way = to_map([np.multiply(found[0], 1000)], pose)[0] - entry.center
-            if any(e is not entry and e.kind == CONTAINER and overlap(entry.outline + way, e.outline) > 0.1 +
-                   overlap(entry.outline, e.outline) for e in self.noted()):
+            if any(e is not entry and e.kind == CONTAINER and overlap(entry.outline + way, e.outline) >
+                   max(INTO, FURTHER + overlap(entry.outline, e.outline)) for e in self.noted()):
                 continue                                     # that is the box beside it
             entry.shift(way)
             ways.append((entry, way))
@@ -402,6 +423,13 @@ class Memory:
             if not any(other is e for e, _ in ways) and min(np.hypot(*(other.center - e.center)) for e, _ in ways) < FOLLOWS:
                 other.shift(way)
         return True
+
+    def _add(self, entry, s):
+        """Two containers cannot stand in each other, so none moves into another one because of a view."""
+        before, others = entry.state(), [e for e in self.noted() if e.kind == CONTAINER and e is not entry]
+        entry.add(s)
+        if entry.kind == CONTAINER and any(overlap(entry.outline, e.outline) > max(INTO, FURTHER + overlap(before[0], e.outline)) for e in others):
+            entry.outline, entry.center, entry.size, entry.views, entry.larger, entry.sizes = before
 
     @staticmethod
     def _flat_and_near(find):
