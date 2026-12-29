@@ -568,9 +568,10 @@ class Chain(unittest.TestCase):
         world = World(really=(0.0, 0.0))
         world.high = 1
         text = world.go()
-        self.assertIn('(10 cm high) is not seen', text)         # what the map says
+        self.assertIn('there is only floor where the container', text)
+        self.assertEqual([m for m in world.store.markers.values() if m.kind == CONTAINER], [])
         self.assertIn('still in the gripper', text)
-        self.assertEqual(world.travelled, 2)
+        self.assertEqual(world.travelled, 0)                    # it does not look higher for it
 
     def test_no_tracking_afterwards(self):
         world = World()

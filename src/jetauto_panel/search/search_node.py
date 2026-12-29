@@ -211,7 +211,7 @@ class SearchNode(Node):
             view = View(depth, self.K, pulses)
         except NoFloor:                                    # it looks up or stands before a wall
             return True
-        finds = detector.finds(rgb, view)
+        finds = detector.finds(rgb, view, self.gripper > CLOSED)
         frame, pose = where
         with self.memory_lock:
             if self.known is not known:                    # the map was replaced meanwhile

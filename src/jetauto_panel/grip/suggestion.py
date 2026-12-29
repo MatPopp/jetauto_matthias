@@ -41,6 +41,7 @@ class GripConfig:
     join_step: float = 20.0           # surfaces farther apart in depth are never joined, however large they are
     min_pixels: int = 6               # fewer depth pixels than this cannot be told from noise
     max_objects: int = 20
+    largest: float = 0.3              # share of the image: a larger surface is the floor or a table, without own grips
     color_margin: float = 25.0        # how far color may extend an object into missing depth
 
     min_color_contrast: float = 25.0  # smaller color difference (0 - 441) to the surroundings: ignore color
@@ -212,8 +213,15 @@ def _make_object(mask, depth, fx, noise, cfg):
                        stands_out=shares['drops'] + 0.5 * shares['unknown'] > shares['level'] + shares['rises'])
 
 
+def is_large(mask, cfg):
+    """The floor or a table. It bounds the other objects, but nobody grips it: its outline in color alone took 0.9 s."""
+    return np.count_nonzero(mask) > cfg.largest * mask.size
+
+
 def _refine_with_color(obj, others, labels, rgb, depth, cfg):
     """Decides the undecided pixels around an object by color (A3)."""
+    if is_large(obj.mask, cfg):
+        return obj.mask.copy()
     px = 1 / obj.mm_per_px
     win = _window(obj.mask, int(cfg.color_margin * px) + 2)
     mask, d, image = obj.mask[win], depth[win], rgb[win]
@@ -597,6 +605,8 @@ def suggest_grips(rgb, depth, K, config=None):
     grips = []
     for i, obj in enumerate(objects):
         center_of_gravity(obj, depth, cfg)
+        if len(objects) > 1 and is_large(obj.mask, cfg):
+            continue
         grips += find_grips(obj, i, depth, K, noise, cfg)
     for grip in grips:
         grip.slope = top_slope(depth, K, grip, objects[grip.object_index].mask)

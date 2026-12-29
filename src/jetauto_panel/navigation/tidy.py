@@ -36,6 +36,8 @@ SPOTS_APART, SPOTS = 0.30, 3     # m between the places tried for putting down, 
 HELPLESS = 30.0                  # s until it tries again what to do with the thing it holds, if nothing changes in the map
 LOOKS = 3.0                      # s it looks over the area for a container, with the thing in the gripper
 NEWS = 0.05                      # m a container has to be moved, or changed in size, to be tried again at once
+BLOCKS = 0.55                    # m from a container: what lies there may be in its way
+STEADY = 3.0                     # s with lidar data after it was missing, until it drives again
 CARRIES = 12                     # times it tries to put one thing in, at most
 BLOCKED = 2                      # things in a row at which a servo was blocked on the way down: something is wrong with the arm
 # Servos 1 - 5 while it waits: the camera is 32 cm high and sees the floor from 0.45 m to over 2 m ahead
@@ -166,6 +168,10 @@ class Failures:
     def forget(self, place):
         self.places = [p for p in self.places if p is not place]
 
+    def try_again(self, ways):
+        """Now, those for which there was no way to a container. ways: their places."""
+        self.places = [p for p in self.places if (p[0], p[1]) not in ways]
+
 
 class Tidy:
     PERIOD = 0.1
@@ -181,6 +187,7 @@ class Tidy:
         self.ending, self.reason = threading.Event(), ''
         self.done, self.failures, self.since, self.blocked = 0, Failures(clock), {}, 0
         self.text, self.last_thread = '', None
+        self.clearing, self.no_way = False, set()            # no container could be reached; places of things it failed for
         self.in_view = None
 
     # ------------------------------------------------------------------ for the user interface
@@ -202,6 +209,7 @@ class Tidy:
             raise Refused(why[0].upper() + why[1:])
         self.area, self.reason = area, ''
         self.done, self.failures, self.since, self.blocked = 0, Failures(self.clock), {}, 0
+        self.clearing, self.no_way = False, set()
         self.ending.clear()
         self.text, self.began = 'starting ...', time.monotonic()
         self.store.show_tidied(area.id)
@@ -292,10 +300,14 @@ class Tidy:
         return 'the arm is busy' if chain.grip.busy.locked() else ''
 
     def wait_until_possible(self):
-        since, before = time.monotonic(), self.text
+        since, before, lidar = time.monotonic(), self.text, None
         while True:
             self.check()
             why = self.no_page() or self.why_not()
+            if 'lidar' in why:
+                lidar = time.monotonic()
+            elif not why and lidar is not None and time.monotonic() - lidar < STEADY:
+                why = 'the lidar is back, one moment'
             if not why:
                 if self.text.startswith('Paused'):
                     self.say('goes on.')
@@ -351,34 +363,53 @@ class Tidy:
         things = [m for m in things if now - self.since[m.id][1] >= SETTLED and not self.failures.waits(m.x, m.y)]
         if not things:
             return None
+        if self.clearing:
+            things = [m for m in things if self.blocks(m)] or things
         robot = self.chain.nav.place()
         return min(things, key=lambda m: math.dist((m.x, m.y), robot[:2])) if robot else things[0]
+
+    def can_clear(self):
+        """Do things lie before the containers that can be put aside?"""
+        return self.chain.no_way and any(self.blocks(m) and not self.failures.waits(m.x, m.y) for m in self.things())
+
+    def blocks(self, thing):
+        """Does it lie before a container?"""
+        return any(ic.distance_to(m, (thing.x, thing.y)) < BLOCKS for m in self.containers())
 
     # ------------------------------------------------------------------ one thing
 
     def put_away(self, thing):
         chain, failed = self.chain, self.failures.at(thing.x, thing.y)
-        outcome = self.do(chain.start, thing)
+        clears = self.clearing and self.blocks(thing)        # it is gripped anyway, and put aside if it does not get into one
+        outcome = self.do(chain.start, thing, clears)
         why = self.why()
+        if chain.no_way and outcome != ic.DONE and not self.clearing:
+            self.clearing = True
+            self.log('no container can be reached, things before them come first')
         if outcome != ic.PAUSED:
             self.blocked = self.blocked + 1 if chain.blocked and chain.grip.held is None else 0
         if chain.grip.held is None and outcome != ic.DONE:
             still_there = any(m.id == thing.id for m in chain.markers())
-            if outcome == ic.NOT_GRIPPED and still_there:    # else its entry was wrong
+            if outcome == ic.NOT_GRIPPED and still_there and (clears or not self.can_clear()):   # else its entry was wrong
                 self.failures.add(thing.x, thing.y, why=why)
+                if chain.no_way:
+                    self.no_way.add((thing.x, thing.y))
             if self.blocked >= BLOCKED:
                 raise End(f'the arm was blocked on the way down at {self.blocked} objects in a row, look at it: {why}')
             return
         if outcome != ic.DONE:
             thing = chain.gripped or thing
             outcome = self.find_a_container(thing, outcome)
-            if outcome != ic.DONE and chain.grip.held is not None:
+            if outcome != ic.DONE and chain.grip.held is not None and not self.can_clear():
                 self.look_over()
                 outcome = self.find_a_container(thing, self.carry(thing))
         if outcome != ic.DONE and chain.grip.held is not None:
             outcome = self.put_down(thing, failed)
         if outcome == ic.DONE:
             self.done += 1
+            self.clearing = False
+            self.failures.try_again(self.no_way)
+            self.no_way = set()
             self.failures.forget(failed)
 
     def why(self):
@@ -415,7 +446,7 @@ class Tidy:
         chain, tried, other_side = self.chain, set(), None
         failures = 0
         while failures < CARRIES:                            # a mark may get a new id again and again
-            if outcome == ic.DONE or chain.grip.held is None:
+            if outcome == ic.DONE or chain.grip.held is None or outcome == ic.NOT_PUT and self.can_clear():
                 return outcome
             if outcome == ic.NOT_PUT:
                 failures += 1
@@ -445,6 +476,8 @@ class Tidy:
                     outcome = self.do(chain.set_down, *spot)
                 if chain.grip.held is None:
                     self.failures.add(*spot, before=failed, why=why)
+                    if self.clearing:
+                        self.no_way.add(tuple(spot))
                     return ic.NOT_PUT
             self.say('Paused: there is no container it can be put into and no free place to put it down.' + chain.still_held())
             end, before = time.monotonic() + HELPLESS, self.containers()

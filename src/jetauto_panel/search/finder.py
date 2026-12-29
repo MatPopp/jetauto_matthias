@@ -30,6 +30,7 @@ MIN_PIXELS = 25
 GRIPPABLE = 70.0         # narrow side of an object: 57 mm fit into the gripper, one image is not that exact,
 BLUR = 0.02              # and less with every mm beyond 500 mm
 LONGEST = 300.0
+LOWEST = 5.0             # mm: what is lower is a floor joint, a stain or gloss, unless flat_thing() says otherwise
 SHORTEST = 10.0          # a shorter one is a fleck
 BELOW_FLOOR = -20.0      # lower is a wrong depth reading
 OBJECT_TOP = 120.0
@@ -40,6 +41,9 @@ BESIDE_WALL = 20.0       # looking through the opening counts this far inside of
 LID = 10.0               # within this height of the rim: a lid
 OPEN = 0.12              # share of the views that have to go through the plane of the rim
 FINER = (12.0, 6.0, 3.0) # mm: what is as high as furniture is cut again with smaller steps
+CLOSE_UP, READINGS = 400.0, 0.5   # mm from the camera, share of its pixels with a reading: then its height is right
+COLORED = 25.0           # difference in color (not in brightness: shadows, wood grain) to the floor around it. Pens 29 - 77, grain 23
+COVERED = 60.0, 12, 0.04 # mm something is nearer to the camera beside a container, pixels from its edge, share of its edge
 FAR_RAISED = 0.0105      # beyond 1 m, an object is higher than this share of its distance: unevenness is not
 
 
@@ -63,6 +67,43 @@ class Find:
 def junk(long, height):
     """Why something of this size (mm) cannot be a thing, '' if it can."""
     return 'too small' if long < SHORTEST else 'below the floor' if height < BELOW_FLOOR else ''
+
+
+def measured_close(find, view):
+    """Is the measured height of this thing to be trusted?"""
+    seen = find.mask & view.valid
+    count = np.count_nonzero(seen)
+    return count > 0 and count >= READINGS * np.count_nonzero(find.mask) and float(np.median(view.depth[seen])) < CLOSE_UP
+
+
+def flat_thing(find, view, rgb, holding=False):
+    """Is it a thing, although it measures less than LOWEST? From afar pens do (2 - 5 mm), a transparent bag has hardly any
+    readings: it counts if its color is clearly another one than that of the floor around it. rgb: the color image (BGR).
+    holding: something is in the gripper, it has no readings either."""
+    if measured_close(find, view) or holding and np.count_nonzero(find.mask & view.valid) < READINGS * np.count_nonzero(find.mask):
+        return False
+    mask = find.mask.astype(np.uint8)
+    grown = lambda n: cv2.dilate(mask, np.ones((n, n), np.uint8)) > 0
+    inner = cv2.erode(mask, np.ones((3, 3), np.uint8)) > 0
+    inner, ring = inner if np.count_nonzero(inner) > 20 else find.mask, grown(17) & ~grown(5)
+    if not ring.any():
+        return False
+    colors = [np.median(cv2.cvtColor(rgb[where][None], cv2.COLOR_BGR2LAB)[0, :, 1:].astype(float), axis=0) for where in (inner, ring)]
+    return float(np.hypot(*(colors[0] - colors[1]))) > COLORED
+
+
+def partly_covered(find, view):
+    """Does something that stands on the floor hide a part of it? Seen on 2026-12-29: the end of a box, seen past another box, became
+    a third box."""
+    nearer, pixels, share = COVERED
+    kernel = np.ones((2 * pixels + 1, 2 * pixels + 1), np.uint8)
+    own = np.where(find.mask & view.valid, view.depth, 1e6).astype(np.float32)
+    own = cv2.erode(own, kernel)                             # the nearest point of it around each pixel
+    around = (own < 1e6) & ~find.mask & view.valid
+    with np.errstate(invalid='ignore'):
+        before = around & (view.height > RIM) & (view.depth < own - nearer)
+    edge = find.mask & (cv2.erode(find.mask.astype(np.uint8), np.ones((3, 3), np.uint8)) == 0)
+    return np.count_nonzero(edge & (cv2.dilate(before.astype(np.uint8), kernel) > 0)) > share * np.count_nonzero(edge)
 
 
 def _raised(view):

@@ -18,16 +18,18 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from jetauto_panel.search.finder import CONTAINER, OBJECT, RAISED, RAISED_PER_MM, junk
+from jetauto_panel.search.finder import CONTAINER, LOWEST, LOWEST_BOX, OBJECT, RAISED, RAISED_PER_MM, TOO_HIGH, junk, \
+    partly_covered
 
 SEEN = 3                     # sightings until a thing is noted
 EMPTY = 5                    # times its place has to be seen empty in a row until it is forgotten
 OFF, OFF_PER_M = 0.06, 0.06  # m, the same thing may be seen this far away from its place, more at a distance
 CLEAR = {OBJECT: 1.3, CONTAINER: 1.8}        # m, from further away a missing thing says nothing
-LOWEST = 5.0                 # mm: what is lower is a floor joint, a stain, gloss (a hole in the depth image) or held in the gripper
 NEAR = 0.25                  # m from the robot's middle: there it does not even count as something
 HIDDEN = 60.0                # mm, something is this much in front of the place
 FLOOR = 15.0                 # mm above the floor: still floor
+BARE = 0.5                   # share of the place of a container that shows floor: it is not there,
+STANDS, BESIDE = 0.6, 0.06   # unless so many pixels, as a share of its place, show something there, m from other containers
 SIDES = 8                    # directions from which a container is looked at,
 SAME_DIRECTION, VIEWS = 9, 60          # so many views are kept of each, and of all
 AGREE, MOVED = 5, 0.08       # the newest views count alone, m: against older ones that show an edge so far beside
@@ -99,6 +101,8 @@ class Sighting:
     whole: bool                          # not cut off at the edge of the image
     cut: tuple = ()                      # else where: 'left', 'right', 'far', 'near'
     known: bool = False                  # not seen now, but from an earlier search
+    real: bool = True                    # not the floor itself
+    close: bool = False                  # its height was measured well
     to_edge: float = math.inf            # m from the robot to the nearest point of its outline
 
     def __post_init__(self):
@@ -122,6 +126,12 @@ class Entry:
     recent: list = field(default_factory=list)         # the last whole sightings
     larger: tuple = None                               # size that one image alone has shown
     last: int = 0                                      # number of the image in which it was seen last
+
+    def is_real(self):
+        """Not a stain or gloss: most views say so, the close ones alone if there are enough."""
+        views = [r for r in self.recent if r.close]
+        views = views if len(views) >= SEEN else self.recent
+        return 2 * sum(r.real for r in views) > len(views)
 
     def add(self, s):
         self.seen += 1
@@ -245,6 +255,13 @@ def weighted_median(values, weights):
     return float((values[np.searchsorted(share, share[-1] * 0.5 - 1e-9)] + values[np.searchsorted(share, share[-1] * 0.5 + 1e-9)]) / 2)
 
 
+def only_floor(center, outline, others, view, pose):
+    """Is there no container where the map has one with this outline (m)? others: the outlines of the other containers."""
+    entry = Entry(0, CONTAINER, np.asarray(center, float), np.asarray(outline, float), (), 0.0)
+    return Memory._place_is_empty(entry, view, pose, np.zeros(view.depth.shape, bool)) and \
+        not Memory._something_stands_there(entry, others, view, pose)
+
+
 class Memory:
     def __init__(self):
         self.entries, self.next_id, self.images = [], 1, 0
@@ -265,11 +282,12 @@ class Memory:
         self.entries = []
 
     def noted(self):
-        return [e for e in self.entries if e.seen >= SEEN and e.recent and 1000 * e.height >= LOWEST]
+        return [e for e in self.entries if e.seen >= SEEN and e.is_real()]
 
     def update(self, finds, view, pose):
         self.images += 1
-        see = lambda: [s for s in (self._sighting(f, pose) for f in finds if f.kind) if s]
+        covered = {id(f) for f in finds if f.kind == CONTAINER and partly_covered(f, view)}
+        see = lambda: [s for s in (self._sighting(f, pose, id(f) in covered) for f in finds if f.kind) if s]
         sightings = see()
         better = self._corrected(sightings, pose)
         if better is not None:
@@ -279,7 +297,7 @@ class Memory:
         for i, entry in pairs.items():
             entry.add(sightings[i])
         for i, s in enumerate(sightings):
-            if i not in pairs and s.whole and 1000 * s.height >= LOWEST and not self._inside_container(s):
+            if i not in pairs and s.whole and s.real and not self._inside_container(s):
                 entry = Entry(self.next_id, s.kind, s.center, s.outline, s.size, s.height)
                 entry.add(s)
                 self.next_id += 1
@@ -297,25 +315,32 @@ class Memory:
                 something |= f.mask
             elif f.kind or f.why in ('closed', 'unclear'):
                 something |= f.mask & ~floor
+        others = lambda entry: [e.outline for e in self.noted() if e.kind == CONTAINER and e is not entry]
         for entry in self.entries:
-            if id(entry) not in matched and self._place_is_empty(entry, view, pose, something):
-                entry.empty += 1
+            if id(entry) in matched:
+                continue
+            if self._place_is_empty(entry, view, pose, something):
+                if entry.kind == CONTAINER and self._something_stands_there(entry, others(entry), view, pose):
+                    entry.empty = 0
+                else:
+                    entry.empty += 1
         self.entries = [e for e in self.entries if e.empty < (EMPTY if e.seen >= SEEN else 2)]
         self._join(matched)
 
     @staticmethod
     def _flat_and_near(find):
-        return find.distance < NEAR * 1000 and find.height < LOWEST
+        return find.distance < NEAR * 1000 and find.height < LOWEST and not find.extra.get('flat')
 
     @classmethod
-    def _sighting(cls, find, pose):
+    def _sighting(cls, find, pose, covered=False):
         if cls._flat_and_near(find) or len(find.outline) < 3:
             return None
         center, outline = to_map([find.center], pose)[0], to_map(find.outline, pose)
         side = math.atan2(pose[1] - center[1], pose[0] - center[0])
         to_edge = -cv2.pointPolygonTest(outline.astype(np.float32).reshape(-1, 1, 2), (float(pose[0]), float(pose[1])), True)
         return Sighting(find.kind, center, outline, (find.size[0] / 1000, find.size[1] / 1000), find.height / 1000,
-                        find.distance / 1000, side, not find.cut_off, find.extra.get('cut', ()), to_edge=to_edge)
+                        find.distance / 1000, side, not find.cut_off and not covered, find.extra.get('cut', ()),
+                        real=find.height >= LOWEST or bool(find.extra.get('flat')), close=bool(find.extra.get('close')), to_edge=to_edge)
 
     def _corrected(self, sightings, pose):
         """The pose for which most sightings fit the entries, None if there are too few to tell."""
@@ -399,15 +424,34 @@ class Memory:
         if inside.mean() < 0.9:
             return False
         rows, columns, expected = rows[inside], columns[inside], expected[inside]
-        if something[rows, columns].mean() > 0.2:                 # a find that does not fit, but not nothing
+        if entry.kind == OBJECT and something[rows, columns].mean() > 0.2:     # a find that does not fit, but not nothing
             return False
         valid = view.valid[rows, columns]
         if valid.mean() < 0.6:
             return False
+        if entry.kind == CONTAINER:                               # it would hide the floor nearly everywhere
+            bare = valid & ~something[rows, columns]
+            bare[bare] = np.abs(view.height[rows[bare], columns[bare]]) < FLOOR
+            return bool(bare.mean() >= BARE)
         rows, columns, expected = rows[valid], columns[valid], expected[valid]
         hidden = view.depth[rows, columns] < expected - HIDDEN
         level = np.abs(view.height[rows, columns]) < FLOOR
         return bool(hidden.mean() < 0.1 and level.mean() > 0.8)
+
+    @staticmethod
+    def _something_stands_there(entry, others, view, pose):
+        """Beside a mark that is some cm off, floor is seen, too. On 2026-12-29 that was so at a real box and at one that was not
+        there, but only at the real one stood something that did not belong to another container. others: their outlines."""
+        with np.errstate(invalid='ignore'):
+            rows, columns = np.nonzero(view.valid & (view.height > LOWEST_BOX) & (view.height < TOO_HIGH))
+        if not len(rows):
+            return False
+        step = max(1, len(rows) // 500)
+        points = to_map(view.xy[rows[::step], columns[::step]], pose).astype(np.float32)
+        inside = lambda outline, p: cv2.pointPolygonTest(np.asarray(outline, np.float32).reshape(-1, 1, 2), (float(p[0]), float(p[1])), True)
+        count = sum(inside(entry.outline, p) > -BESIDE / 2 and all(inside(o, p) < -BESIDE for o in others) for p in points)
+        columns, rows, _ = view.pixels_of(to_base(entry.outline * 0.7 + entry.center * 0.3, pose))
+        return count * step > STANDS * cv2.contourArea(cv2.convexHull(np.c_[columns, rows].astype(np.float32)))
 
     def _join(self, matched):
         """Two entries that have moved into each other are one, unless both were seen in this image. Of two containers the one seen

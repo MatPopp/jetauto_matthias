@@ -36,13 +36,13 @@ from jetauto_panel.grip.grip_object import NothingThere, object_at, only_one_nea
 from jetauto_panel.grip.plan import FLAT, WRONG_WAY, plan_place, safe_way
 from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.put_into import HELD_THINGS, LOWER
-from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, Marker
+from jetauto_panel.navigation.annotations import CONTAINER, MANUAL, OBJECT, Marker
 from jetauto_panel.navigation.conversions import FRONT
 from jetauto_panel.navigation.map_cleaner import paint
 from jetauto_panel.navigation.map_files import Refused
 from jetauto_panel.search.finder import find_things
 from jetauto_panel.search.floor import NoFloor, View
-from jetauto_panel.search.memory import LOWEST, overlap, to_base, to_map
+from jetauto_panel.search.memory import LOWEST, only_floor, overlap, to_base, to_map
 from jetauto_panel.tracking import menu
 from jetauto_panel.tracking.object_tracker import OdomPose, Target, base_to_odom
 
@@ -129,6 +129,10 @@ class Unreachable(Refused):
 
 class WrongWay(Refused):
     """The image shows only grips that do not fit the thing."""
+
+
+class NotThere(Refused):
+    """The camera sees the floor where the map has the container."""
 
 
 class NoSquarePlace(Unreachable):
@@ -548,6 +552,14 @@ def seen_near(depth, K, pulses, point, reach=SEEN_OFF):
     return tuple(map(float, min(near, key=away).center)) if near else None
 
 
+def not_there(depth, K, pulses, box, others, robot):
+    """Does the depth image show the floor where the map has this container? others: outlines of the other ones."""
+    try:
+        return only_floor((box.x, box.y), box.outline, others, View(depth.astype(float), K, pulses), robot)
+    except NoFloor:
+        return False
+
+
 class Watch:
     """While the robot drives to an object: the camera stays on it, as with "Grip Object", and corrects where it is."""
     ANEW = 0.01          # m: less is not worth a correction
@@ -672,6 +684,8 @@ class IntoClosest:
         self.spot_driver = None                # drives while the arm works (drive/spot_driver.py)
         self.seen_at = None                    # tracking.Target: the object where the camera has seen it on the way
         self.last_pose = None                  # of "Move to pose" when this ended
+        self.doubted = set()                   # ids of containers at which it did not work: the others first
+        self.no_way = False                    # nothing was gripped, or put in, because things lie before the containers
         self.known = {}                        # id: container that was in the map since something was to be gripped
         self.blocked = False                   # the newest grip ended as a servo was blocked on the way down
         self.wrong = []                        # rad in the map: closing directions that were blocked
@@ -683,8 +697,8 @@ class IntoClosest:
     def running(self):
         return self.thread is not None and self.thread.is_alive()
 
-    def start(self, marker):
-        """marker: the object. Raises Refused if it cannot start."""
+    def start(self, marker, clears=False):
+        """marker: the object. clears: it is gripped although no container can be reached. Raises Refused if it cannot start."""
         if self.grip.held is not None:
             raise Refused('There is an object in the gripper, put it down first')
         if self.mapping.mode == '3D' and self.mapping.state != 'idle':
@@ -694,7 +708,7 @@ class IntoClosest:
         if not containers_near(self.markers(), marker):
             raise Refused('There is no container in the map')
         self.known = {}
-        self.launch(lambda: self.put(self.take(marker)))
+        self.launch(lambda: self.put(self.take(marker, clears)))
 
     def carry(self, thing, skip=(), not_from=None):
         """Only the second half, with what is held already. thing: its marker, skip: ids of containers not to try,
@@ -722,7 +736,7 @@ class IntoClosest:
         if self.grip.busy.locked():
             raise Refused('The arm is busy')
         self.cancelled.clear()
-        self.text, self.doing, self.note, self.outcome = 'starting ...', lambda: '', '', ''
+        self.text, self.doing, self.note, self.outcome, self.no_way = 'starting ...', lambda: '', '', '', False
         self.thread = threading.Thread(target=self.run, args=(work,), daemon=True)
         self.thread.start()
 
@@ -772,11 +786,11 @@ class IntoClosest:
     def still_held(self):
         return ' The object is still in the gripper.' if self.grip.held is not None else ''
 
-    def take(self, thing):
+    def take(self, thing, clears=False):
         """Returns what it has gripped: the thing, or the one that lies beside its place if there is nothing."""
         self.boxes()
         self.blocked, self.wrong = False, []
-        self.check_containers(thing)
+        self.check_containers(thing, clears)
         self.seen_at = None
         thing = self.go_to(thing, 'the object')
         self.text = 'gripping the object.'
@@ -892,7 +906,8 @@ class IntoClosest:
 
     def put_on_floor(self, place):
         """place: a marker that is not in the map."""
-        self.go_to(place, 'a free place')
+        for _ in range(2):                     # its place in the map may be corrected on the way. The second time it only checks
+            self.go_to(place, 'a free place')
         self.text = 'putting it down.'
         grip = self.grip
 
@@ -924,13 +939,15 @@ class IntoClosest:
             if not_from is not None:
                 left = [m for m in left if m.id == not_from[0]]
             if not left:
+                self.no_way = bool(tried) and not skip and not_from is None
                 raise Refused(why)
-            left.sort(key=lambda m: (m.id in crooked, self.gone(m)))
+            left.sort(key=lambda m: (m.id in crooked, m.id in self.doubted, self.gone(m)))
             self.box = left[0]
             try:
                 if self.steps >= 3 and self.put_into is not None and not_from is None and left[0].id not in crooked:      # a second try is a careful one
                     self.stood = self.robot()[:2]
                     if self.in_one_go(left[0]):
+                        self.doubted.discard(left[0].id)
                         return
                 box = self.go_to(left[0], 'the container', None if not_from is None else not_from[1],
                                  square=not_from is None and left[0].id not in crooked)
@@ -952,14 +969,25 @@ class IntoClosest:
                                          'The robot is at x {:.2f} m, y {:.2f} m, {:.2f} rad'.format(*self.robot()))
         try:
             pixel = self.look_for(box)
+        except NotThere as e:                  # seen on 2026-12-29: seven times to a box that was none
+            self.known.pop(box.id, None)
+            self.store.forget_marker(box.id)
+            self.note += f' {e}, it was taken out of the map.'
+            self.grip.node.get_logger().info(f'{NAME}: {e}, it was taken out of the map')
+            self.box = self.stood = None
+            return self.put(thing, tuple(tried), None)
         except Refused:
+            self.doubted.add(box.id)
             if self.gone(box):                 # it really is not there
                 self.known.pop(box.id, None)
             raise
         self.text = 'putting it in.'
         result = self.do(menu.PUT_INTO, pixel)
         if self.grip.held is not None:
+            self.doubted.add(box.id)
+            self.no_way = box.id in crooked    # it was tried at an angle, as things lie before all sides of all containers
             raise Refused(result.rstrip('.') or 'not put in')
+        self.doubted.discard(box.id)
 
     def in_one_go(self, box):
         """Drives to the container and puts it in without stopping. False: the rim was not seen on the way, it stands before the
@@ -1041,6 +1069,9 @@ class IntoClosest:
                     why = 'so near that its top may be cut off with the held object'
                     continue
                 if self.is_rim_of(rim, box, front, FRONT_OFF, robot):
+                    if box.source != MANUAL and len(box.outline) > 2 and self.shows_floor(depth, pulses, box, robot):
+                        why = 'there is floor where it should be'         # the rim of another one
+                        break
                     if is_box(box):                             # where the way is known to be free, not where it was measured
                         aim = np.asarray(self.in_base(replace(box, x=place[0], y=place[1], outline=[]), robot)[0])
                         c, s = math.cos(rim.direction), math.sin(rim.direction)
@@ -1051,13 +1082,14 @@ class IntoClosest:
         put.unseen.append(f'at {math.hypot(*front):.0f} mm, {math.degrees(math.atan2(front[1], front[0])):.0f} deg: {why}')
         return None
 
-    def check_containers(self, thing):
-        """Before anything is gripped: raises Refused if no container can be reached from the object."""
+    def check_containers(self, thing, clears=False):
+        """Before anything is gripped: raises Refused if no container can be reached from the object, unless clears."""
         problem = self.calculate(can_be_put_away, self.room(), self.start_pose(), self.now(thing), self.markers(),
                                  BESIDE if self.steps < 2 else UNDER)
         if problem == 'the object':
             raise Unreachable(self.no_place(problem))
-        if problem:
+        if problem and not clears:
+            self.no_way = True
             raise Refused(f'not gripped, because {self.no_place(problem)}')
 
     def calculate(self, function, *args):
@@ -1397,7 +1429,11 @@ class IntoClosest:
             taller = replace(box, height=box.height + higher)
             try:
                 self.look_at(taller, always=higher > 0)
+                if not higher and self.only_floor_at(box) and self.only_floor_at(box):
+                    raise NotThere(f'there is only floor where the container at x {box.x:.2f} m, y {box.y:.2f} m should be')
                 pixel = self.container_in(self.newest_depth(), taller)
+            except NotThere:
+                raise
             except Refused as e:
                 problem = problem or e
                 continue
@@ -1405,6 +1441,14 @@ class IntoClosest:
                 self.grip.node.get_logger().info(f'{NAME}: the rim was found {higher * 100:.0f} cm higher than the map says')
             return pixel
         raise problem
+
+    def only_floor_at(self, box):
+        """In a new depth image. Never for one that was placed by hand."""
+        return box.source != MANUAL and len(box.outline) > 2 and self.shows_floor(self.newest_depth(), self.grip.mover.read(), box, self.robot())
+
+    def shows_floor(self, depth, pulses, box, robot):
+        others = [m.outline for m in self.markers() if m.kind == CONTAINER and not same(m, box) and len(m.outline) > 2]
+        return self.calculate(not_there, np.asarray(depth, np.uint16), self.click.K, np.asarray(pulses, float), box, others, robot)
 
     def looking_at(self, box, robot=None):
         """Servos 1 - 5 that point the camera at the rim, from where the robot stands or from the place `robot`."""

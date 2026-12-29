@@ -98,11 +98,16 @@ class Gloss(unittest.TestCase):
             memory.update([replace(hole, distance=310.0)], view, moment.robot)            # so far away it was then
         self.assertEqual(memory.noted(), [])
 
-    def test_nor_taken_over_from_an_older_map(self):
+    def test_goes_from_an_older_map_when_it_is_seen_from_near(self):
         things = SAVED['moments']['blocked_way_2']['things']
         self.assertEqual(sum(t['height'] == 0.0 for t in things), 2)
         memory = Memory()
         memory.load(things)
+        low = [e for e in memory.noted() if e.height < 0.005]
+        self.assertEqual(len(low), 2)
+        for entry in low:
+            for _ in range(SEEN):
+                entry.add(replace(entry.recent[-1], real=False, close=True))
         self.assertTrue(all(e.height >= 0.005 for e in memory.noted()))
         self.assertTrue(any(abs(e.height - 0.021) < 0.002 for e in memory.noted()))        # the wooden thing stays
 

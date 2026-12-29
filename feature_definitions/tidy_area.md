@@ -39,6 +39,8 @@ One rule: try again, then try something else, and only then wait. While it waits
 | Still none | It puts the object down on free floor in the area: 15 cm clear all around, and 50 cm (30 if there is no other place) from containers. Retry times as above |
 | No place to put it down | Waits with the object in the gripper and says so. As soon as a container appears or changes in the map it goes on, else it tries again every 30 s |
 | No container in the map, no map position, Nav2 or the lidar gone, the arm is used otherwise | Pauses, says why, goes on when that is over |
+| The lidar sends nothing for 5 s, but is connected | The panel starts its driver again, 3 times at most, and says so at the top of the page (`robot/lidar_watch.py`). The robot drives on after 3 s with data |
+| Things lie before all containers | What it holds is put on a free place at once. Then the things within 55 cm of a container come first: into it if there is a way, else aside. After the first one is in, the others are tried again without waiting |
 | No page of the panel is open, for 3 s | Stops driving. An arm movement that has begun is finished. Goes on 3 s after a page is back |
 | The arm does not get up again, two objects in a row were blocked, a servo or the board driver does not answer | **Ends.** |
 

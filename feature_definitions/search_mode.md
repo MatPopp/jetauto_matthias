@@ -16,7 +16,7 @@ estimated shape, each thing once. Naming things (classification) comes later.
 | A thing is gone (its place clearly seen empty several times) | Removed. Markers placed by hand are never removed |
 | Closed boxes, furniture, too wide or unclear things | Not noted |
 | Shorter than 10 mm (its long side), or more than 20 mm below the floor | Not noted, and dropped from older maps when the search starts |
-| Nearer than 25 cm to the robot's middle, as under the camera in the imaging position | Noted if at least 5 mm high: lower there are floor joints, stains and what the gripper holds |
+| Nearer than 25 cm to the robot's middle, as under the camera in the imaging position | Noted if at least 5 mm high, or if it has hardly any depth readings and another color: else, lower there are floor joints, stains and what the gripper holds |
 
 ## Steps
 
@@ -97,3 +97,14 @@ Now each of its four edges is where most of the views have it that show this edg
 edge of the image counts for the edges it shows. After 3 views of an edge the mark of an earlier search does not count for it any more, and
 if the 5 newest views agree, older ones more than 8 cm beside are dropped: the container was moved. A box becomes a rectangle,
 a round container keeps its shape. Views from nearer than 33 cm, or cut off and with less than 40 % of its area, do not count. More than 10 cm larger: only if the next image shows it, too. Recorded views as a test: `tests/test_recorded_faults.py`, `Marks`. Of two marks that overlap by more than half, the one seen last stays. A container is at least 8 cm wide and 3.5 cm high.
+
+### Flat things and false containers (2026-12-29, sixth run)
+
+- **Flat things:** what measures less than 5 mm is the floor if the camera is within 40 cm and has readings on at least half of it. From
+  further away pens measure 2 - 5 mm, and a transparent bag has hardly any readings: they are noted if their color differs clearly
+  from that of the floor around them (25 or more; pens 29 - 77, wood grain and shadows up to 23). Brightness does not count. Three
+  close views decide against all others. Known mistake: a paper label that sticks out from a toy is a thing of its own.
+- **A container that is partly hidden by something that stands before it makes no new mark.** It confirms one that is there.
+- **A container goes** when at least half of its place shows floor in 5 images, and nothing stands there that belongs to no other container.
+  Before, nothing at all could be in the way, which was never so between two boxes. The second condition keeps real ones whose mark is
+  some cm off. Replayed with the recording: the false box goes, both real ones stay.

@@ -36,7 +36,7 @@ import numpy as np
 from jetauto_panel.arm.geometry import unproject
 from jetauto_panel.grip.suggestion import (DOUBTFUL, GOOD, NOT_GRIPPABLE, Grip, GripConfig, GripResult, SceneObject, _nearest,
                              _refine_with_color, _same_color, center_of_gravity, depth_frame, depth_noise, top_slope,
-                             draw_grips, edge_drops, find_surfaces, load_scene)
+                             draw_grips, edge_drops, find_surfaces, is_large, load_scene)
 
 _BIG = 10000
 
@@ -96,13 +96,14 @@ def _w_refine(specs, k, found, cfg):
     return _refine_with_color(objects[k], objects[:k] + objects[k + 1:], labels, rgb, depth, cfg)
 
 
-def _w_object(specs, mask, fx, noise, cfg, closest, frame, K):
+def _w_object(specs, mask, fx, noise, cfg, closest, frame, K, alone):
     """An object from its mask, and its grips: (z, drop, shares, stands_out, cog, length, cut_off, grips)."""
     z, drop, shares, stands_out = _w_make(specs, mask, fx, noise, cfg, closest, frame)
     obj = SceneObject(mask=mask, depth=z, mm_per_px=z / fx, drop=drop, edges=shares, stands_out=stands_out)
     depth = _array(specs['depth'])
     center_of_gravity(obj, depth, cfg)
-    return z, drop, shares, stands_out, obj.cog, obj.length, obj.cut_off, find_grips(obj, 0, depth, K, noise, cfg)
+    grips = [] if is_large(mask, cfg) and not alone else find_grips(obj, 0, depth, K, noise, cfg)
+    return z, drop, shares, stands_out, obj.cog, obj.length, obj.cut_off, grips
 
 
 def _w_grips(specs, obj, index, K, noise, cfg):
@@ -247,7 +248,7 @@ def find_objects(be, specs, depth, rgb, fx, cfg, frame, K):
         if np.count_nonzero(mask & (depth > 0)) >= cfg.min_pixels:
             joined.append(mask)
     # Every object is made and its grips found by one worker. If some do not stand out, their grips are dropped
-    results = be.map(_w_object, *[(specs, mask, fx, noise, cfg, closest, frame, K) for mask in joined])
+    results = be.map(_w_object, *[(specs, mask, fx, noise, cfg, closest, frame, K, len(joined) == 1) for mask in joined])
     objects = []
     for mask, (z, drop, shares, stands_out, cog, length, cut_off, grips) in zip(joined, results):
         objects.append(SceneObject(mask=mask, depth=z, mm_per_px=z / fx, drop=drop, edges=shares,

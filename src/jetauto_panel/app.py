@@ -54,6 +54,7 @@ from jetauto_panel.navigation.world_widget import URL, RobotModel, WorldWidget
 from jetauto_panel.robot import robot_model
 from jetauto_panel.robot.run_log import RunLog
 from jetauto_panel.robot.board_watch import BoardWatch, ask_driver
+from jetauto_panel.robot.lidar_watch import LidarWatch
 from jetauto_panel.navigation.map_widget import MapWidget
 from jetauto_panel.search.search_control import SearchControl
 from jetauto_panel.search.search_link import SearchLink
@@ -176,7 +177,9 @@ class RobotApp:
         self.stop_app_button.on_click(self.stop_app_callback)
         # At the top of the page
         self.board_alert = pn.pane.Alert('', alert_type='danger', visible=False)
-        self.board_watch = BoardWatch(ask_driver(self.arm_node), self.show_board_state).start()
+        self.alerts = {}
+        self.board_watch = BoardWatch(ask_driver(self.arm_node), lambda text: self.show_alert('board', text)).start()
+        self.lidar_watch = LidarWatch(self.map_source.has_scan, lambda text: self.show_alert('lidar', text)).start()
 
         # the RGB pane: a click shows where the spot is (see feature_definitions/click_to_grip.md)
         rgb_url = stream_url(robot_host(), "8080", RGB_TOPIC)
@@ -218,7 +221,7 @@ class RobotApp:
         self.click_target_widget.put_here = put_here
         # "Put into / behind": drive up to a container and over its rim
         put_into = PutInto(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
-        put_into.planner = self.planner = Planner(processes=True).warm_up()
+        put_into.planner = self.grip_widget.planner = self.planner = Planner(processes=True).warm_up()
         put_into.on_text = lambda text: tell(f'{PutInto.NAME}: {text}')
         self.click_target_widget.put_into = put_into
         self.grip_widget.stop_hooks.append(driver.stop)
@@ -344,7 +347,9 @@ class RobotApp:
         if self.mapping.mode == '3D':
             self.start_grip_suggestions()
 
-    def show_board_state(self, text):
+    def show_alert(self, who, text):
+        self.alerts[who] = text
+        text = '. '.join(filter(None, self.alerts.values()))
         self.board_alert.param.update(object=text, visible=bool(text))
 
     def page(self):
@@ -404,6 +409,7 @@ class RobotApp:
         self.closing = True
         self.run_log.close()
         self.board_watch.stop()
+        self.lidar_watch.stop()
         self.keyboard.stop('the panel ends')
         self.tidy.stop('the panel ends')
         self.into_closest.stop('the panel ends')

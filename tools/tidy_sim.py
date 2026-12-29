@@ -84,6 +84,10 @@ SCENES = {
     # the containers are behind the robot and to its side
     'around': dict(robot=(0.0, 0.0, 0.0), things=[(0.55, 0.3, 30), (0.6, -0.35, 30), (0.0, -0.75, 25), (-0.2, 0.7, 35)],
                    boxes=[(-0.75, 0.0, 0.30, 0.40, 0.1, 200), (0.95, 0.95, 0.25, 0.25, 0.4, 60)]),
+    # things all around the only container, too near to each other to drive between them. The first one lies apart
+    'blocked': dict(robot=(0.0, 0.0, 0.0), things=[(0.30, 0.25, 30)] + [
+        (1.05 + 0.50 * math.cos(a), 0.52 * math.sin(a), 25) for a in np.radians((-45, 0, 45, 90, 135, 180, 225, 270))],
+        boxes=[(1.05, 0.0, 0.30, 0.40, 0.0, 200)]),
     # a chair behind the robot when it stands before the container: only the lidar can know, and only if it looks there
     'chair': dict(robot=(0.0, 0.0, 0.0), things=[(0.45, 0.05, 30), (0.25, 0.45, 30), (0.05, -0.55, 25), (-0.45, -0.1, 35)],
                   boxes=[(1.0, 0.0, 0.30, 0.40, 0.0, 200)], posts=[(-0.25, -0.30), (-0.25, 0.32), (-0.75, 0.15)]),
@@ -196,6 +200,11 @@ class World:
             entry = self.entry(f'b{i}', CONTAINER, np.add((b.x, b.y), shift), b.height / 1000 - MAP_LOW)
             entry['outline'] = (b.corners() + shift).tolist()
             self.entries[f'b{i}'] = entry
+        if fault == 'box-false':                # as on 2026-12-29: a mark beside the first container, nearer to the robot, where nothing is
+            b = self.boxes[0]
+            to = np.subtract(scene['robot'][:2], (b.x, b.y))
+            x, y = (b.x, b.y) + to / np.hypot(*to) * 0.30
+            self.entries['false'] = dict(self.entry('false', CONTAINER, (x, y), 0.2), outline=[[x - .18, y - .15], [x + .18, y - .15], [x + .18, y + .15], [x - .18, y + .15]])
         if ghosts:                              # gloss on the floor, as recorded: before the first container
             for i, away in enumerate((0.30, 0.42)):
                 b = self.boxes[0]
@@ -503,8 +512,10 @@ class World:
         if self.held is not None and self.held_since is None:
             self.held_since = now
             self.log(f'SIM fault: {self.fault}' if self.fault.startswith('box') else 'SIM holds the first one')
+        if 'false' in self.entries and self.store.markers and not any(m.key == 'false' for m in self.store.markers.values()):
+            del self.entries['false']           # the robot has noticed it
         entries = list(self.entries.values())
-        if self.held_since is None or not self.fault.startswith('box'):
+        if self.held_since is None or not self.fault.startswith('box') or self.fault == 'box-false':
             return entries
         if self.fault == 'box-gone':                         # carried away: the marks go, and nothing stands there. Back after 45 s
             back = now - self.held_since > 45.0
@@ -702,7 +713,7 @@ def main():
     p.add_argument('--ghosts', action='store_true', help='with things 0 mm high in the map')
     p.add_argument('--off', type=float, default=0.008, help='m the things are beside their place in the map, about')
     p.add_argument('--events', action='store_true')
-    p.add_argument('--fault', default='', help='block, block-always, box, box-id or box-gone: see World.provoke() and marks()')
+    p.add_argument('--fault', default='', help='block, block-always, box, box-id, box-gone or box-false: see World.provoke() and marks()')
     a = p.parse_args()
     faulthandler.dump_traceback_later(a.seconds + 25, exit=True)      # hangs
     scene = SCENES.get(a.scene) or random_scene(int(a.scene))

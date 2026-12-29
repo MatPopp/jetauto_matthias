@@ -21,6 +21,7 @@ from std_srvs.srv import Trigger
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import GRIPPER, ArmMover, Blocked, MotionError, Refused, Stopped
 from jetauto_panel.arm.profile import profile
+from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.plan import WRONG_WAY, fingers_apart, is_flat, is_level, plan_grip, safe_way
 from jetauto_panel.paths import GRIP_CONFIG
 from jetauto_panel.search.floor import NoFloor, View
@@ -84,6 +85,7 @@ class GripWidget:
         self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach or badly placed
         self.allowed = lambda plan: True     # which grips find_grips() may take
         self.matters = lambda top: True      # for which objects (top in base_link) find_grips() plans: that takes long
+        self.planner = Planner()             # the app gives it one with a process of its own
         self.labels = None             # which object a pixel of the image belongs to: index + 1
         self.best_from_here = None     # the plan it came back with: not tried again
         self.on_stop = []              # called by STOP only
@@ -355,7 +357,7 @@ class GripWidget:
         self.say(f'{len(plans)} objects, {possible} within reach from here.')
 
     def plan(self, grip):
-        return plan_grip(grip, self.image_pulses, self.config['correction_mm'], self.highest_z)
+        return self.planner.call(plan_grip, grip, self.image_pulses, self.config['correction_mm'], self.highest_z)
 
     def selected(self):
         if not self.plans or self.select.value is None:
@@ -558,13 +560,14 @@ class GripWidget:
 
     # Feeling the floor. 15 touches on 2026-12-29 (tools/floor_test.py): servo 2 stays 3 steps further behind than in free air at
     # 4.8 +- 0.7 mm, never above 6. That is 1 - 2 mm after touching, the arm gives way
+    THIN = 6.0             # mm above the floor the fingertips are planned: seen for flat things: 3.7 - 5.5
     WIDER = 16.0           # mm the fingers are open more than the object is wide
     FELT = 3.0             # steps
     DEEPEST = 7.0          # mm further down than the fingertips should touch the floor by calculation: then there is none
 
     def can_feel(self, plan):
         """Something flat, with the gripper level, beside which the fingers go down to the floor."""
-        return is_flat(plan) and is_level(plan) and plan.target[2] < geo.FLOOR_Z + 3.5
+        return is_flat(plan) and is_level(plan) and plan.target[2] < geo.FLOOR_Z + self.THIN
 
     def feel_the_floor(self, plan, opening):
         """From just above it, 1 mm at a time, until the fingertips press on it a little. Then as high that they touch it when they

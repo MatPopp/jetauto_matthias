@@ -13,7 +13,7 @@ import sys
 import cv2
 import numpy as np
 
-from jetauto_panel.search.finder import CONTAINER, describe
+from jetauto_panel.search.finder import CONTAINER, LOWEST, OBJECT, describe, flat_thing, measured_close
 
 MODELS = os.path.expanduser('~/third_party/search_models')
 WEIGHTS = 'yoloe-26s-seg-pf.pt'
@@ -21,8 +21,8 @@ SURE = 0.15                  # the network's own score
 HIGH = 40.0                  # mm, what begins this high does not stand on the floor
 
 
-def measure(regions, view):
-    """Finds from (mask, score, label), one per thing."""
+def measure(regions, view, rgb=None, holding=False):
+    """Finds from (mask, score, label), one per thing. rgb: the color image (BGR), for flat things. holding: see flat_thing()."""
     finds = []
     for mask, score, label in regions:
         if np.count_nonzero(mask) < 25 or not (mask & view.valid).any():
@@ -31,7 +31,12 @@ def measure(regions, view):
         if np.percentile(view.height[mask & view.valid], 5) > HIGH:
             find.kind, find.why = None, 'not on the floor'
         finds.append(find)
-    return thin_out(finds)
+    finds = thin_out(finds)
+    for find in finds:
+        if find.kind == OBJECT:
+            find.extra['close'] = measured_close(find, view)
+            find.extra['flat'] = rgb is not None and find.height < LOWEST and flat_thing(find, view, rgb, holding)
+    return finds
 
 
 def thin_out(finds, first=()):
@@ -71,5 +76,5 @@ class Detector:
                  for m in r.masks.data.cpu().numpy()]
         return list(zip(masks, r.boxes.conf.cpu().numpy(), (r.names[int(c)] for c in r.boxes.cls)))
 
-    def finds(self, rgb, view):
-        return measure(self.regions(rgb), view)
+    def finds(self, rgb, view, holding=False):
+        return measure(self.regions(rgb), view, rgb, holding)

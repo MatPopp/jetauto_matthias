@@ -26,7 +26,7 @@ class Chain:
     running, thread, hold_off = False, None, staticmethod(lambda: '')
     text = outcome = reason = ''
     box = stood = gripped = None
-    blocked = False
+    blocked = no_way = False
 
     def __init__(self, store):
         self.store, self.fails, self.log, self.at, self.slow = store, {}, [], (0.0, 0.0, 0.0), 0.02
@@ -88,7 +88,7 @@ class Chain:
         self.reason = reason
         self.cancelled.set()
 
-    def start(self, thing):
+    def start(self, thing, clears=False):
         def work():
             self.log.append(('grip', thing.key))
             if self.failing('grip', thing.key):
@@ -263,6 +263,28 @@ class Tidying(unittest.TestCase):
         self.until(lambda: self.tidy.done == 1)
         self.assertEqual(self.keys(), {'3'})
 
+    def test_clears_the_way_to_the_containers(self):
+        """2026-12-29: with things before both boxes it put nothing away for two minutes, and held the first thing."""
+        add(self.store, marker(4, OBJECT, 1.9, 0.0))             # thing 1 is nearer to the robot, 2 and 4 are before the container
+        self.store.forget_marker(next(m.id for m in self.store.markers.values() if m.key == '9'))
+        put, put_down = self.chain.put, self.chain.set_down
+
+        def blocked(*args):
+            before = [m for m in self.chain.markers() if m.kind == OBJECT and self.tidy.blocks(m) and self.area.contains(m.x, m.y)]
+            if not before:
+                return put(*args)
+            self.chain.no_way, self.chain.box = True, None
+            return ic.NOT_PUT
+        self.chain.put = blocked
+        self.chain.set_down = lambda x, y: (setattr(self.chain, 'no_way', False), put_down(x, y))
+        with mock.patch.object(td, 'places_to_put', lambda *a: [(0.6, 0.2 * len(self.chain.log) - 0.8)]):
+            self.tidy.start(self.area)
+            self.until(lambda: self.tidy.done == 3)
+        self.assertNotIn('look', self.chain.log[:5])
+        self.assertEqual([e[1] for e in self.chain.log if e[0] == 'grip'][:3], ['1', '2', '4'])        # not 1 again
+        self.assertEqual(self.tidy.failures.places, [])          # without waiting for a minute
+        self.assertFalse(self.tidy.clearing)
+
     def test_retry_times_go_on_after_putting_down(self):
         self.chain.fails.update({('put', '8'): 99, ('put', '9'): 99})
         self.tidy.start(self.area)
@@ -316,8 +338,9 @@ class Tidying(unittest.TestCase):
         self.until(self.waiting)
         self.chain.no_nav = 'No lidar data'
         self.until(lambda: 'Paused: No lidar data' in self.tidy.status())
-        self.chain.no_nav = ''
+        self.chain.no_nav, since = '', time.monotonic()
         self.until(self.waiting)
+        self.assertGreater(time.monotonic() - since, td.STEADY - 0.2)        # the place in the map may still be wrong
         boxes = [m for m in self.store.markers.values() if m.kind == CONTAINER]
         for m in boxes:
             self.store.forget_marker(m.id)

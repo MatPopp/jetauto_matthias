@@ -232,3 +232,28 @@ Recorded situations as tests: `tests/test_fifth_run.py`.
 | Lighter that points to the robot | It is not pushed |
 | Time at a flat object | At most one short drive before the image, no driving back |
 | Both boxes | It drives to a side, never to a corner |
+
+### After the sixth run (2026-12-29)
+
+13 put in, 14 of 15 grips held, 45 s each, nothing moved for 36 % of the time. A third box stood in the map between the two real ones.
+
+- **No container where only floor is seen.** The end of the grey box, seen past the cardboard one, had become a third box, and the robot went
+  to it seven times. Before it puts something in, the camera now looks twice: if at least half of the place shows floor, and nothing stands
+  there that does not belong to another container, the mark goes and the robot drives on to the next container. How the search avoids and
+  removes such marks: [search_mode.md](search_mode.md). Never for a container placed by hand.
+- **A container at which it did not work comes last** from then on, until something was put into it.
+- **Things before all containers are cleared away first:** [tidy_area.md](tidy_area.md).
+- **Putting down on the floor:** the distance is checked once more after arriving. The place of the robot in the map had been corrected on the
+  way, it stood 12 cm too near, and the arm did not reach the place ("out of reach").
+- **The gripper feels the floor** if the fingertips are planned up to 6 mm above it (3.5 before: that was never so, 3.7 - 5.5 were seen).
+- **Quicker images:** the grip search outlined the floor by its color, which took 0.9 s of 1.1. Now 0.2 s instead of 0.8 (median of 146
+  recorded images). The grips are planned in a process of their own.
+
+Recorded situations as tests: `tests/test_sixth_run.py`. In `tools/tidy_sim.py`: `--scene blocked`, `--fault box-false`.
+
+| Check on the robot | Good |
+|---|---|
+| Two boxes side by side, one partly behind the other | Two marks, no third one |
+| Pens, lighter | In the map from about 1 m away. No marks on reflections and wood grain |
+| Flat object | The gripper stops just above the floor and goes down in small steps |
+| Things before both boxes | It puts the first one aside and clears the way |
