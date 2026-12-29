@@ -16,7 +16,7 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 
-REACH = 200.0                        # mm, fingertips in front of the middle of the robot
+REACH = 197.0                        # mm, fingertips in front of the middle of the robot. At 200 the arm does not get down with the gripper open
 CLEARANCE = 2.0                      # mm above the floor
 LEVEL = (500.0, 350.0, 260.0)        # servos 2, 3, 4
 UP = (500.0, 500.0, 485.0)

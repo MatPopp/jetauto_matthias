@@ -158,6 +158,9 @@ highest one.
 For "Put into / behind" the planning runs in a process of its own (`grip/planner.py`): in the panel's process it would share
 one processor core with the camera and sensor messages and take more than ten times as long.
 
+If the gripper keeps closing beside the objects: [tools/ARM_CALIBRATION.md](tools/ARM_CALIBRATION.md) describes how to measure and correct
+this with the floor and the orange ball (**moves the arm**).
+
 ### Keyboard control
 
 The button "Keyboard control" (on both pages) opens a large camera picture; click into it to capture the mouse.
@@ -227,6 +230,7 @@ Plan and state: [navigation_panel.md](feature_definitions/navigation_panel.md)
   - `navigation/`: the maps and the 3D view
 - `tools/`: measurements on the real robot. `approach_record.py FOLDER` records a drive (commands, odometry, gyro, servos,
   camera; it only listens). `arm_trace.py` **moves the arm**.
+  `floor_test.py` and `ball_calibration.py` calibrate the arm and **move it** ([how to](tools/ARM_CALIBRATION.md)).
 - `tests/`: automated tests with a simulated robot
 - `config/`, `data/`: stored settings, example images
 - `feature_definitions/`: what is planned, in steps that can be checked by hand ([index](feature_definitions/README.md))

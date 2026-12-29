@@ -206,16 +206,16 @@ class Chain(unittest.TestCase):
                 if ok:
                     follower.pose = ot.OdomPose(at[0] - x, at[1] - y, 0)
                 image = np.zeros((400, 640), np.uint16)
-                u, v = pixel_of((x, y, geo.FLOOR_Z + 25), IMAGING)
+                u, v = pixel_of((x, y, geo.FLOOR_Z + 40), IMAGING)
                 cv2.circle(image, (int(u), int(v)), 14, 1, -1)
                 cv2.imwrite(os.path.join(folder, 'labels.png'), image)
-                grip = dict(grip_at(x, y, 25, 25), object_index=0)
+                grip = dict(grip_at(x, y, 40, 25), object_index=0)
                 test.w.capture_client = FakeCapture({'folder': folder, 'fx': float(K[0, 0]), 'grips': [grip],
                                                      'nearest_depth': None})
                 return ok, reason
             test.w.drive_closer = DriveCloser(test.w, types.SimpleNamespace(drive=drive), follower)
             test.w.drive_closer.SETTLE = 0.05
-        return self.make((*at, geo.FLOOR_Z + 25), objects=((*at, 25, 25),), closer=closer), drives
+        return self.make((*at, geo.FLOOR_Z + 40), objects=((*at, 40, 25),), closer=closer), drives
 
     def test_moves_if_the_object_is_too_far_beside_the_best_place(self):
         text, drives = self.beside(ok=True)

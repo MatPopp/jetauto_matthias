@@ -21,7 +21,7 @@ from std_srvs.srv import Trigger
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import GRIPPER, ArmMover, Blocked, MotionError, Refused, Stopped
 from jetauto_panel.arm.profile import profile
-from jetauto_panel.grip.plan import WRONG_WAY, plan_grip, safe_way
+from jetauto_panel.grip.plan import WRONG_WAY, fingers_apart, is_flat, is_level, plan_grip, safe_way
 from jetauto_panel.paths import GRIP_CONFIG
 from jetauto_panel.search.floor import NoFloor, View
 
@@ -83,6 +83,7 @@ class GripWidget:
         self.stop_hooks = []           # called before the arm is used or stopped here (e.g. to end "Look Here")
         self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach or badly placed
         self.allowed = lambda plan: True     # which grips find_grips() may take
+        self.matters = lambda top: True      # for which objects (top in base_link) find_grips() plans: that takes long
         self.labels = None             # which object a pixel of the image belongs to: index + 1
         self.best_from_here = None     # the plan it came back with: not tried again
         self.on_stop = []              # called by STOP only
@@ -284,6 +285,11 @@ class GripWidget:
         if not self.is_near_imaging(before):
             self.say('The arm is not at the imaging position.')
             return
+        scene = self.take_image(before)
+        self.plan_all(scene)
+
+    def take_image(self, before):
+        """The answer of the grip suggestion. before: where the servos 1 - 5 are."""
         self.plans, self.hovering, self.driven = [], None, False
         self.say('Taking an image and looking for grips ...')
         if not self.capture_client.wait_for_service(timeout_sec=3.0):
@@ -315,18 +321,23 @@ class GripWidget:
         self.highest_z = None
         if scene['nearest_depth']:
             self.highest_z = float(geo.camera_to_base((0, 0, scene['nearest_depth']), self.image_pulses)[2])
+        return scene
 
-        # For every object the best grip that the arm can reach, otherwise its best one with the reason
+    def plan_all(self, scene):
+        """For every object the best grip that the arm can reach, something flat with level fingers. Otherwise its best one with the reason."""
         planning = time.monotonic()
         by_object = {}
         for grip in scene['grips']:
             self.mover.check_stop()
             known = by_object.get(grip['object_index'])
-            if known is None or known.problem:
+            if known is None and not self.matters(geo.camera_to_base(grip['point'], self.image_pulses)):
+                continue
+            if known is None or known.problem or not is_level(known):
                 plan = self.plan(grip)
                 if not self.allowed(plan):
                     plan.problem = WRONG_WAY
-                if known is None or not plan.problem or known.problem == WRONG_WAY:
+                if known is None or known.problem == WRONG_WAY or not plan.problem and \
+                        (known.problem or fingers_apart(plan) < fingers_apart(known)):
                     by_object[grip['object_index']] = plan
         plans = list(by_object.values())
         plans.sort(key=lambda p: bool(p.problem))   # keeps the ranking
@@ -434,6 +445,9 @@ class GripWidget:
         plan = self.reachable(plan)
         self.hovering = None
         self.open_gripper()     # while the arm stands still; may also have been changed with the slider since
+        feels, opening = self.can_feel(plan), min(geo.pulse_to_opening(geo.GRIPPER_OPEN), plan.grip['width'] + self.WIDER)
+        if feels:               # wide open the fingertips are 2 cm higher than closed: too far to go down
+            self.mover.move_gripper(geo.opening_to_pulse(opening))
         self.say('Going down ...')
         above, grip = plan.path
         if self.is_above(plan):
@@ -452,6 +466,10 @@ class GripWidget:
             self.mover.settle(tolerance=self.LOW_OFF, correct=False)
         except MotionError as e:
             self.back_up(e, plan)
+        if feels:
+            self.feel_the_floor(plan, opening)
+        self.node.get_logger().info('Grip: servos 1 - 5 before closing: sent ' + ' '.join(f'{v:.0f}' for v in self.mover.arm) + ', read ' +
+                                    ' '.join(f'{v:.0f}' for v in self.mover.read()) + f', one finger {fingers_apart(plan):.0f} mm higher')
 
         self.say('Closing ...')
         at, command = self.mover.close_gripper(plan.close_pulse, geo.opening_to_pulse(plan.grip['width']))
@@ -495,7 +513,7 @@ class GripWidget:
         try:
             before, pulses = (self.labels, self.view()), self.image_pulses
             self.go_imaging()
-            self.find_grips()
+            self.take_image(self.mover.read())
             self.say('Looking if the object still lies there ...')
             after, K = (self.labels, self.view()), self.K()
         except (MotionError, NoFloor, OSError) as e:           # no image
@@ -537,6 +555,38 @@ class GripWidget:
         points = profile([self.mover.arm] + [np.asarray(w, float) for w in way], self.mover.NEAR, self.mover.PERIOD)
         return not any(geo.collision(p.q, reach, self.floor_z(), 3.0, 3.0) for p in points
                        if np.abs(p.q - above).max() <= 2 * self.mover.NEAR.blend)
+
+    # Feeling the floor. 15 touches on 2026-12-29 (tools/floor_test.py): servo 2 stays 3 steps further behind than in free air at
+    # 4.8 +- 0.7 mm, never above 6. That is 1 - 2 mm after touching, the arm gives way
+    WIDER = 16.0           # mm the fingers are open more than the object is wide
+    FELT = 3.0             # steps
+    DEEPEST = 7.0          # mm further down than the fingertips should touch the floor by calculation: then there is none
+
+    def can_feel(self, plan):
+        """Something flat, with the gripper level, beside which the fingers go down to the floor."""
+        return is_flat(plan) and is_level(plan) and plan.target[2] < geo.FLOOR_Z + 3.5
+
+    def feel_the_floor(self, plan, opening):
+        """From just above it, 1 mm at a time, until the fingertips press on it a little. Then as high that they touch it when they
+        have closed on the object: they get longer meanwhile. Without the floor, or if something is higher: as planned."""
+        grip, floor = np.array(plan.path[1], float), self.floor_z()
+        tip, closing = geo.tip_position(grip, opening), geo.gripper_pose(grip)[:3, 1]
+        level = lambda z, wide: geo.solve((*tip[:2], z), closing, plan.tilt, wide, grip)
+        behind, found = [], None
+        with self.mover.timing.measure('feeling the floor'):
+            for z in np.arange(tip[2], floor - self.DEEPEST, -1.0):
+                q = level(z, opening)
+                if q is None:
+                    break
+                self.mover.creep(q)
+                behind.append(float((self.mover.arm - self.mover.read())[1]))
+                if len(behind) > 4 and np.median(behind[:4]) - behind[-1] >= self.FELT:
+                    found = z
+                    break
+            q = None if found is None or found > floor + 4 else level(found, plan.grip['width'])
+            self.mover.move(grip if q is None else q, self.mover.NEAR)
+        self.node.get_logger().info('Grip: the floor was not felt' if found is None else f'Grip: the floor was felt {found - floor:+.0f} mm from '
+                                    'where it should be' + ', that is something else' * (q is None))
 
     def go_down(self, plan):
         self.say('Going down ...')

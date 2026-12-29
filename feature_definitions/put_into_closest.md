@@ -203,3 +203,32 @@ How it goes on when something fails: `tidy_area.md`. Recorded situations as test
 | Plastic bag | Lifted, a short look, then it drives to the container with it |
 | After a put-in | The gripper stays high until it is beside the box. Backs off about 12 cm, not 25 |
 | Way to a container behind the robot | It turns first |
+
+### After the fifth run (2026-12-29)
+
+11 of 11 put in, 32 - 48 s each if nothing went wrong, 55 s on average. 11 of 16 grips held. The other five were a flat lighter (3) and a
+ball (2). Two put-ins failed first.
+
+- **Something flat is gripped with level fingers.** Up to 3.5 cm high, both fingertips have to be at the same height (3 mm at most between
+  them): the lighter was missed with 9 - 11 mm, and held with 5. The gripper can only stand straight down near the robot, so the robot drives
+  2.5 cm nearer, twice at most. Something long that points to the robot is gripped from the sides, where this is not needed, and the robot
+  keeps a distance of 1 cm to it.
+- **The gripper feels the floor** when it grips something flat: down in steps of 1 mm until servo 2 stays 3 steps further behind than in free
+  air. Without a floor it stops 7 mm below where the floor should be, and grips as planned. Measured before: [ARM_CALIBRATION.md](../tools/ARM_CALIBRATION.md).
+- **The arm was calibrated with the ball.** It had gripped 4 mm too near the robot and 2 mm too far right.
+- **A box is a box with a corner missing in its mark**: if it reaches into three corners of the rectangle around it. Both failed put-ins had
+  approached such a box over the missing corner, as if it was round.
+- **Quicker:** grips are only planned within 20 cm of the wanted object. For "does it still lie there" the image is enough, no grips are
+  planned. What the arm cannot do even at the top of the object is given up at once.
+- **After moving away from things beside it, the robot first tries its own driver again**, then Nav2. Nav2 had taken 40 s altogether.
+- **No drive goes on forever**: after 10 s and 10 s more for each metre it ends, and the robot goes on as after any other drive that failed.
+- **The log shows the servos before closing**: "servos 1 - 5 before closing: sent ... read ...".
+
+Recorded situations as tests: `tests/test_fifth_run.py`.
+
+| Check on the robot | Good |
+|---|---|
+| Lighter, pen, ball | The gripper stands straight down, touches the floor lightly and holds it at the first try |
+| Lighter that points to the robot | It is not pushed |
+| Time at a flat object | At most one short drive before the image, no driving back |
+| Both boxes | It drives to a side, never to a corner |

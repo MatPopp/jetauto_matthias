@@ -144,6 +144,12 @@ class ArmMover:
         self.node.send_servos(duration, tuple(zip(ARM, pulses)))
         self.arm = np.array(q, float)
 
+    def creep(self, q):
+        """A tiny step. When it returns, the arm is there."""
+        self.check_stop()
+        self._send(q, 0.1)
+        self.wait(0.2, 'a tiny step')
+
     def _pieces(self, distance, speed):
         """The gripper: shares 0..1 of its way, one for each piece (0.1 s) of the move."""
         n = max(1, math.ceil(distance / speed / 0.1))

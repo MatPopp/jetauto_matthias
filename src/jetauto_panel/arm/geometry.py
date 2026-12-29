@@ -45,7 +45,8 @@ GRIPPER_CLOSED = 665                   # the servo is set to stop at 670, that l
 # Opening -> distance of the fingertips from the gripper frame (3D model): they move forward while closing
 _TIP_OPENING = (0.0, 11.3, 25.0, 37.1, 47.0, 53.9, 57.4)
 _TIP_DISTANCE = (108.1, 107.6, 105.3, 101.3, 96.0, 89.7, 82.7)
-_TIP_SIDE = 1.5                       # middle of the fingertip in z direction of the gripper frame
+_TIP_SIDE = -1.1                      # middle of the fingertip in z direction of the gripper frame. 3D model: 1.5, measured with a
+#                                       ball (tools/ball_calibration.py, 2026-12-29): the best place turned with the wrist
 
 # Front of the robot: up to this height it reaches this far forward (from the 3D model)
 _CHASSIS_FRONT = ((31, 142), (60, 128), (150, 96), (210, 81))

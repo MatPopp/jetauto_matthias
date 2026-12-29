@@ -11,6 +11,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
+FLAT = 35.0              # mm: what is not higher is only gripped well if both fingertips are at the same height,
+LEVEL = 3.0              # so far apart at most with the gripper open. A lighter was missed three times with 9 - 11, held once with 5
 WRONG_WAY = 'it can only be gripped lengthwise'      # GripPlan.problem if none of its grips is allowed (grip/grip_widget.py)
 
 
@@ -29,6 +31,7 @@ class PlanConfig:
     max_curve: float = 8.0         # on the way down the fingertips may be this far beside the straight line
     # Gripper straight down if possible, otherwise tilted. Positive: fingertips point away from the robot
     tilts: tuple = (0, 5, -5, 10, -10, 15, 20, 25, 30)
+    tilts_flat: tuple = (0, 2, -2, 3, -3, 5, -5, 10, -10, 15, 20, 25, 30)      # for something flat, see LEVEL
 
 
 @dataclass
@@ -48,6 +51,20 @@ class GripPlan:
     inwards: float = 0.0                       # how far behind the front rim it is released (mm),
     reaches_middle: bool = True                # and if that is as far as wanted
     free: object = None                        # free(servos 1 - 5): is that away from the container?
+
+
+def is_flat(plan):
+    return plan.top[2] - geo.FLOOR_Z < FLAT
+
+
+def fingers_apart(plan):
+    """How much higher one fingertip is than the other with the gripper open, mm. It depends on the tilt and the closing direction."""
+    return abs(float(geo.gripper_pose(plan.path[-1])[2, 1])) * PlanConfig.max_opening
+
+
+def is_level(plan):
+    """Good enough for how high the object is."""
+    return bool(plan.path) and (not is_flat(plan) or fingers_apart(plan) <= LEVEL)
 
 
 def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=None, closing_deg=None, wrist=None):
@@ -75,6 +92,8 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
         closing = np.array([math.cos(math.radians(closing_deg)), math.sin(math.radians(closing_deg)), 0.0])
     plan.closing_deg = math.degrees(math.atan2(closing[1], closing[0])) % 180
     plan.top = tuple(top)
+    if is_flat(plan):
+        cfg = replace(cfg, tilts=cfg.tilts_flat)
 
     drop, slope = grip['drop'], grip.get('slope')
     if drop is None or math.isnan(drop):
@@ -95,7 +114,9 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
         hover_z = max(hover_z, highest_z + cfg.others_gap)
     plan.hover_height = hover_z - top[2]
 
-    for insertion in insertions:                            # the deepest first that the arm can do
+    checked = False
+    # The deepest first that the arm can do. If it cannot do the last one, it cannot do the others: each takes up to 0.1 s
+    for insertion in ([insertions[-1]] if len(insertions) > 2 else []) + insertions:
         target = top.copy()
         target[2] = max(top[2] - insertion, geo.FLOOR_Z + cfg.bottom_gap,
                         min(top[2] - min(insertion, 6.0), geo.FLOOR_Z + forward + 1))
@@ -104,9 +125,12 @@ def plan_grip(grip, image_pulses, correction=(0, 0, 0), highest_z=None, config=N
         deepest = geo.tip_offset(width)[0] + target[2] - geo.FLOOR_Z
         plan.close_pulse = min(geo.GRIPPER_CLOSED, geo.opening_to_pulse(geo.opening_for_reach(deepest)))
         path, reason = _find_path(target, closing, width, hover_z, start, correction, cfg)
-        if path:
+        checked, only_checks = True, len(insertions) > 2 and not checked
+        if path and not only_checks:
             plan.path, plan.tilt = path
             return plan
+        if only_checks and not path:
+            break
 
     plan.problem = reason
     return plan

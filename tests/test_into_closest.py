@@ -77,7 +77,9 @@ class Places(unittest.TestCase):
     def test_stands_on_the_near_side_facing_it(self):
         thing, = self.add(marker(1, OBJECT, 2.0, 0.0))
         x, y, yaw = ic.place_to_stand(ic.Room(room()), (0, 0, 0), thing, [])
-        self.assertAlmostEqual(x, 2.0 - ic.GRIPS_AT, delta=0.01)     # where it can grip at once
+        self.assertAlmostEqual(x, 2.0 - ic.GRIPS_AT + ic.NEARER, delta=0.01)     # where it can grip at once, it is flat
+        high, = self.add(marker(2, OBJECT, 2.0, 0.0, height=0.05))
+        self.assertAlmostEqual(ic.place_to_stand(ic.Room(room()), (0, 0, 0), high, [])[0], 2.0 - ic.GRIPS_AT, delta=0.01)
         self.assertAlmostEqual(y, 0.0, delta=0.01)
         self.assertAlmostEqual(yaw, 0.0, delta=0.01)
 
@@ -387,7 +389,7 @@ class Chain(unittest.TestCase):
         world = World()
         world.result[menu.GRIP] = 'too slippery'
         self.assertEqual(world.go(), 'ended: too slippery.')
-        self.assertAlmostEqual(world.looked[0], 1000 * ic.GRIPS_AT, delta=1)
+        self.assertAlmostEqual(world.looked[0], 1000 * (ic.GRIPS_AT - ic.NEARER), delta=1)
         self.assertAlmostEqual(world.looked[1], 0.0, delta=1)
         self.assertIn(world.thing.id, world.store.markers)
 

@@ -24,6 +24,7 @@ from jetauto_panel.drive.takeover import JOYSTICK, Takeover
 FREE = replace(navigate.LIMITS, v_max=0.25, w_max=0.9, brake_w=1.2)     # while the camera does not have to follow anything
 THING = 0.10             # m around the thing it stops before: what the lidar sees there is that thing
 SLOW = 0.06              # m/s, Straight
+AT_MOST = 10.0           # s, and as many for each metre: ToPlace. Of 114 real drives the longest took 15 s for 0.6 - 1 m
 MAX_STALE = 0.5          # s without odometry
 
 
@@ -44,12 +45,16 @@ class ToPlace:
 
     def __init__(self, place, always, near, via, thing):
         self.place, self.thing, self.passed = place, thing, via is None
-        self.off = np.zeros(2)
+        self.off, self.end = np.zeros(2), None
         self.navigator = navigate.Navigator(replace(FREE, settle=0.0), face=place[2] if via is None else via[2], always=always,
                                             via=None if via is None else via[:2], near=near, looks=True)
         self.navigator.thing, self.navigator.backs_off = thing, via is not None
 
     def step(self, now, dt, pose, points, scan_age, given):
+        if self.end is None:
+            self.end = now + AT_MOST * (1.0 + math.dist(pose[:2], self.place[:2]))
+        if now > self.end:                       # it wavers around the place: seen once in the simulation, for 45 s
+            return self.navigator.end('Stopped: it does not arrive')
         if given is not None and self.passed and tuple(given) != tuple(self.off):
             more, self.off = np.subtract(given, self.off), np.array(given, float)
             self.place = (self.place[0] + more[0], self.place[1] + more[1], self.place[2])

@@ -31,12 +31,13 @@ from jetauto_panel.drive.approach import GOAL, SHORTFALL, to_body
 from jetauto_panel.drive.navigate import Navigator
 from jetauto_panel.drive.takeover import JOYSTICK
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
-from jetauto_panel.grip.drive_closer import BESIDE as GRIP_BESIDE
+from jetauto_panel.grip.drive_closer import BESIDE as GRIP_BESIDE, EXACT, NEARER
 from jetauto_panel.grip.grip_object import NothingThere, object_at, only_one_near
-from jetauto_panel.grip.plan import WRONG_WAY, plan_place, safe_way
+from jetauto_panel.grip.plan import FLAT, WRONG_WAY, plan_place, safe_way
 from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.put_into import HELD_THINGS, LOWER
 from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, Marker
+from jetauto_panel.navigation.conversions import FRONT
 from jetauto_panel.navigation.map_cleaner import paint
 from jetauto_panel.navigation.map_files import Refused
 from jetauto_panel.search.finder import find_things
@@ -62,6 +63,8 @@ UP_TO = 0.18                 # m around the robot's middle without things on the
 PASSING = UP_TO + 0.03       # m: the same where it passes without stopping
 WIDTH = 0.14                 # m: half of the robot's
 GRACE = 2.0                  # s from the start until Nav2 has surely planned with them. The robot is still slow then
+CORNER = 0.17                # of the short side: so near to a corner a box reaches (0.14 where one was missing), a circle stays 0.21 away
+FREE = 0.013                 # m between the front of the robot and something flat that is gripped
 AT_THING = 0.10              # m around a thing in which the map may be occupied: by the thing itself, or a wall behind it
 OCCUPIED = 50
 NO_WAY = 'Nav2 found no way', 'Nav2 did not take', 'something is in the way'       # texts of "Move to pose"
@@ -70,6 +73,7 @@ BESIDE_FRONT = 0.0, 60.0, -60.0     # mm to the side of it: where nothing covers
 FRONT_OFF = 250.0            # mm between where the front should be and where its rim is found, if no other container is nearer to it
 LOWER_RIM, HIGHER_RIM = -50.0, 90.0          # mm the rim may be lower or higher than the map says: often 2 - 3 cm higher, seen: 7
 OFF = 250.0                  # mm between the place of the container in the map and where the camera sees it
+MATTERS = 200.0              # mm around the object: only there grips are planned (another one is taken up to 15 cm away)
 OFF_OBJECT = 60.0            # mm: the same for the object, nearest to where it should be
 ITS_ENTRY = 0.06             # m between an object that was gripped instead and the entry in the map that is taken for it
 MAX_ERROR = 40.0             # pixels, as arm/looker.py
@@ -396,13 +400,26 @@ def in_front(room, robot, marker, others=()):
         and room.clear(robot[:2], edge) and (marker.kind != CONTAINER or last_bit_free(room, robot, marker, others))
 
 
+def nearer(marker, direction):
+    """How much nearer than usual the robot stands at something flat, m: there the gripper can stand straight down. direction: from
+    the marker to the robot. Something long that points to the robot would touch its front. It is gripped from the sides then, which
+    works from farther away, too."""
+    if marker.kind != OBJECT or 1000.0 * marker.height >= FLAT:
+        return 0.0
+    points = np.reshape(marker.outline or [[marker.x, marker.y]], (-1, 2)) - (marker.x, marker.y)
+    reach = float((points @ (math.cos(direction), math.sin(direction))).max())
+    return min(NEARER, max(0.0, GRIPS_AT - FRONT - FREE - reach))
+
+
 def is_box(marker):
-    """Rectangular: it fills the smallest rectangle around it, a round one only 79 % of it."""
+    """Rectangular: it reaches into at least three corners of the smallest rectangle around it, a round one into none. (Not by its area:
+    on 2026-12-29 a corner was missing in the outline of a box.)"""
     if len(marker.outline) < 3:
         return False
     outline = np.array(marker.outline, np.float32)
-    long, wide = cv2.minAreaRect(outline)[1]
-    return cv2.contourArea(outline) > 0.88 * long * wide
+    around = cv2.minAreaRect(outline)
+    corners = cv2.boxPoints(around)
+    return sum(-cv2.pointPolygonTest(outline.reshape(-1, 1, 2), tuple(map(float, c)), True) < CORNER * min(around[1]) for c in corners) >= 3
 
 
 def room_to_turn(room, start, place, box, others):
@@ -473,6 +490,8 @@ def place_to_stand(room, robot, marker, others, not_from=None, under=BESIDE):
     for direction, distance in places:                          # from the marker to the robot
         c, s = math.cos(direction), math.sin(direction)
         edge = edge_of(marker, direction)
+        if distance == usual:
+            distance -= nearer(marker, direction)
         x, y = marker.x + (edge + distance) * c, marker.y + (edge + distance) * s
         at_edge = marker.x + (edge + AT_THING) * c, marker.y + (edge + AT_THING) * s
         if not room.fits(x, y) or not room.clear((x, y), at_edge):
@@ -805,10 +824,17 @@ class IntoClosest:
     def grip_it(self, gripped):
         thing = gripped[0]
         self.grip.allowed = lambda plan: self.right_way(thing, plan)
+        self.grip.matters = lambda top: math.dist(top[:2], self.place_of(thing)[:2]) < MATTERS
         try:
             self.grip_the_right_way(gripped)
         finally:
-            self.grip.allowed = lambda plan: True
+            self.grip.allowed = self.grip.matters = lambda _: True
+
+    def place_of(self, thing):
+        """Where it lies in base_link, mm: as seen on the way, else as in the map."""
+        if self.seen_at is not None:
+            return self.seen_at.in_base(self.put_into.odometry.pose)
+        return (*self.in_base(thing)[0], geo.FLOOR_Z + thing.height * 500.0)
 
     def grip_the_right_way(self, gripped):
         """Runs as an action of the arm. gripped: [the object], replaced if another one is taken."""
@@ -816,19 +842,20 @@ class IntoClosest:
         grip.empty_reason = ''
         if self.seen_at is not None and grip.drive_closer is not None:           # over it before the image is taken
             ahead, left = np.array(self.seen_at.in_base(self.put_into.odometry.pose)[:2]) / 1000.0
-            if 1000.0 * math.dist((ahead, left), GOAL) > GRIP_BESIDE:
-                grip.node.get_logger().info(f'{NAME}: {100 * math.dist((ahead, left), GOAL):.0f} cm beside the best place to grip')
+            robot = self.robot()
+            near = nearer(thing, math.atan2(robot[1] - thing.y, robot[0] - thing.x))
+            best = GOAL[0] - near, GOAL[1]
+            if near and abs(ahead - best[0]) > 2 * EXACT or 1000.0 * math.dist((ahead, left), best) > GRIP_BESIDE:
+                grip.node.get_logger().info(f'{NAME}: {100 * math.dist((ahead, left), best):.0f} cm beside the best place to grip')
                 grip.mover.start()
-                ok, why = grip.drive_closer.drive(self.seen_at)
+                ok, why = grip.drive_closer.drive(self.seen_at, near)
                 grip.mover.check_stop()
                 if why == JOYSTICK:
                     raise Refused(JOYSTICK)
         if self.steps < 2 or not self.stands_still() or not grip.arm_waits_near_imaging():
             grip.go_imaging()
         grip.find_grips()
-        point = (*self.in_base(thing)[0], geo.FLOOR_Z + thing.height * 500.0)
-        if self.seen_at is not None:
-            point = self.seen_at.in_base(self.put_into.odometry.pose)
+        point = self.place_of(thing)
         try:
             index = object_at(grip, self.click, point, OFF_OBJECT)
         except NothingThere:
@@ -1163,8 +1190,9 @@ class IntoClosest:
         if self.steps >= 2 and math.dist(self.start_pose()[:2], place[:2]) < LONG and self.drive_short(name, place, arm, others, to):
             return True
         self.back_off(goes_on=True)
-        if self.steps >= 2 and any(beside(self.robot(), m) for m in others):
-            self.get_away(place, arm, others)
+        if self.steps >= 2 and self.get_away(place, arm, others) and math.dist(self.robot()[:2], place[:2]) < LONG and \
+                self.drive_short(name, place, arm, others, to):               # from there it may find a way: Nav2 took 3 - 12 s
+            return True
         avoid = [m for m in others if not beside(self.robot(), m)]
         self.nav.avoid([outline_of(m) for m in avoid])
         self.grip.node.get_logger().info(
@@ -1202,13 +1230,15 @@ class IntoClosest:
         return False
 
     def get_away(self, place, arm, others):
-        """Nav2 finds no way out if something lies beside the robot, and drives over it if it is not told. So a bit by itself."""
+        """Nav2 finds no way out if something lies beside the robot, and drives over it if it is not told. So a bit by itself.
+        Returns True if the robot has moved."""
         start = self.robot()
         out = self.calculate(way_out, self.room(), start, place, others)
         if out is None:
-            return
+            return False
         self.drive_short('where nothing is beside it', (*out, start[2]), arm, others, None)          # it turns later, there is room
         self.wait_for_the_arm()
+        return math.dist(self.robot()[:2], start[:2]) > 0.02
 
     def in_odom(self, places):
         """Places (n, 2) of the map in the odom frame, m."""
@@ -1267,6 +1297,7 @@ class IntoClosest:
                 elif way is not None:
                     grip.travel(arm, opening, exact=False)
                 elif grip.held is None:
+                    grip.node.get_logger().warning(f'{NAME}: no free way for the arm from {np.round(grip.mover.arm)} to {np.round(arm)}, {opening:.0f} mm open')
                     raise Refused('there is no free way for the arm, lift it first')
                 there.set()
                 release.wait()
