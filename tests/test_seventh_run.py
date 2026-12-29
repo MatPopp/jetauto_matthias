@@ -29,6 +29,8 @@ def drive(place, always, thing, off=None, off_at=1.0, start=(0.0, 0.0, 0.0), sec
         command = drives.step(i * DT, DT, tuple(pose), np.array([(-3.0, 0.0)]), 0.0, off if i * DT >= off_at else None)
         late.append(np.array([command.vx, command.vy, command.wz]))
         vx, vy, wz = late.pop(0)
+        if math.hypot(vx, vy) < 0.04 and abs(wz) < 0.22:           # the wheels do not turn
+            vx = vy = wz = 0.0
         c, s = math.cos(pose[2]), math.sin(pose[2])
         pose = pose + DT * np.array([c * vx - s * vy, s * vx + c * vy, wz])
         if len(always):
@@ -152,6 +154,18 @@ class TurnsTheShortWay(unittest.TestCase):
         turned, seconds = self.turned((-0.32, -0.46, 0.19), (0.78, -0.52, 0.0), np.vstack([things, box]), (0.61, -0.52, 0.0))
         self.assertLess(turned, 4.5)
         self.assertLess(seconds, 11.0)
+
+    def test_the_way_bends_behind_it(self):
+        """Around two things to the other side of a box (simulation "third"). "It does not get nearer to the spot" 3 s after the side to
+        which it turned had changed, in half of the cases, and where a corner was near it stood 4 s: too slow for the wheels to turn."""
+        random = np.random.default_rng(5)
+        boxes = np.vstack([outline(0.11, -1.17, 0.33, 0.27, 0.6), outline(0.66, -0.77, 0.48, 0.32, 0.6)])
+        for i in range(8):
+            things = [outline(*(np.array(at) + random.normal(0, 0.02, 2)), 0.03, 0.03) for at in ((-0.26, -0.99), (-0.18, -0.78))]
+            command, pose, seconds, nearest = drive((-0.45, -1.53, 0.60), np.vstack([*things, boxes]), None, start=(0.20, -0.54, -2.64))
+            self.assertTrue(command.ok, (i, command.text))
+            self.assertLess(seconds, 12.0)
+            self.assertGreater(nearest, 0.0)
 
     def test_does_not_swing_before_the_container(self):
         """Seen in the simulation: 8 s to and fro. On the last bit it turned to the container, then the way was out of view, and it turned back."""

@@ -100,6 +100,7 @@ class Navigator:
     PASSED_ANGLE = 0.15  # rad from `face`: passed
     IN_VIEW = math.radians(95)      # it turns until the way lies this near to straight ahead (`looks`): sideways is fine
     SEEN = math.radians(105)        # the lidar sees 110 deg to each side
+    STANDING = 1.3       # times: turning until the way is in view counts more than the rest, which it does partly while it drives
     TURNS_BACK = 0.10    # m before the end it turns to `face`
     LOOKS_BACK = 0.40    # m, the same before `via`: it measures the container from there on, turning it cannot
     BLIND = 0.08         # m/s backwards where the lidar has not looked:
@@ -132,7 +133,7 @@ class Navigator:
         self.blocked = self.settled = self.passing = 0.0        # s, passing: it goes sideways past something
         self.wider = -math.inf        # until then only wide ways
         self.patience = self.BLOCKED_SHORT if looks else self.BLOCKED
-        self.best, self.best_time, self.best_turn = math.inf, None, math.inf
+        self.best, self.best_time, self.best_yaw = math.inf, None, None
 
     def end(self, text, ok=False):
         for axis in (self.x, self.y, self.w):
@@ -156,7 +157,7 @@ class Navigator:
         if self.via is not None and math.dist(self.via, pose[:2]) < self.PASSED and \
                 abs(wrap(self.face - pose[2])) < self.PASSED_ANGLE:
             self.via, self.path, self.planned, self.known = None, None, -math.inf, self.known[:0]
-            self.best, self.way_seen, self.best_turn = math.inf, False, math.inf
+            self.best, self.way_seen = math.inf, False
         after = 0.0
         if self.via is not None:
             after, spot = float(np.hypot(*(spot - self.via))), np.asarray(self.via, float)
@@ -228,7 +229,7 @@ class Navigator:
                     turns_back = self.TURNS_BACK if self.via is None else self.LOOKS_BACK
                     # The way bends back. Not on the last bit: there it turns to `face`, away from the way. It swung to and fro there
                     if self.way_seen and abs(way) > self.SEEN and remaining > turns_back:
-                        self.way_seen, self.best_turn = False, math.inf
+                        self.way_seen = False
                     self.way_seen |= abs(way) <= self.SEEN
                     if remaining > (turns_back if self.way_seen else self.SHORT_BACK):
                         # towards `face`, but the lidar has to see the way
@@ -248,8 +249,8 @@ class Navigator:
             if cannot_turn:                                     # it drives sideways as well
                 spin = 0.0
             if turns_first and not cannot_turn:
-                if abs(heading) < self.best_turn - 0.05:        # that is progress, too
-                    self.best_turn, self.best_time = abs(heading), now
+                if self.best_yaw is None or abs(wrap(pose[2] - self.best_yaw)) > 0.05:          # it turns: that is progress, too
+                    self.best_yaw, self.best_time = pose[2], now
             elif self.face is not None or abs(heading) <= 0.5 or cannot_turn:      # else: first turn towards it, then drive
                 unit = goal / max(1e-9, np.hypot(*goal))
                 velocity = [float(speed * unit[0]), float(speed * unit[1])]
@@ -259,8 +260,10 @@ class Navigator:
         if pushing > 0:
             free, hit = ap.clearance(obstacles_base(body, pose), velocity, None, L)
             allowed = ap.stopping_speed(free - L.stop_gap, L)
-            if free <= L.stop_gap or allowed < L.v_min * 0.5:
-                past = self.past(body, pose, velocity) if self.looks else None
+            tight = free <= L.stop_gap or allowed < L.v_min * 0.5
+            # below v_min the wheels hardly turn: it stood there for 4 s
+            past = self.past(body, pose, velocity) if self.looks and (tight or allowed < min(L.v_min, pushing)) else None
+            if tight or past is not None:
                 if self.looks and not wide:                     # another way, at once
                     self.wider, self.planned = now + self.WIDER, -math.inf
                 if past is not None:
@@ -297,8 +300,8 @@ class Navigator:
         for face in (turn - math.tau, turn, turn + math.tau):
             for w in (way - math.tau, way, way + math.tau):
                 there = float(np.clip(face, w - self.IN_VIEW, w + self.IN_VIEW))
-                ways.append((abs(there) + abs(face - there), abs(there), there, face))
-        return min(ways)[2:]
+                ways.append((self.STANDING * abs(there) + abs(face - there), there, face))
+        return min(ways)[1:]
 
     def past(self, body, pose, velocity):
         """The speed that leads past what a corner of the robot would hit, sideways, None if none does. It turns on meanwhile."""
