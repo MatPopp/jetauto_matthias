@@ -22,6 +22,7 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import Refused
+from jetauto_panel.grip import by_color
 from jetauto_panel.grip.action import Action
 
 MAX_DISTANCE = 30.0          # mm between the clicked spot and the object
@@ -67,6 +68,15 @@ def look_up(grip, follower, point):
     if pixel is None:
         raise Refused('The clicked spot is behind the camera')
     return labels, pixel, {p.grip['object_index']: p.grip['depth'] / grip.scene['fx'] for p in grip.plans}
+
+
+def is_hidden(grip, follower, point):
+    """Are most depth readings missing around `point` (base_link) in the newest image? Then nobody can say that nothing lies there."""
+    depth = cv2.imread(os.path.join(grip.scene['folder'], 'depth.png'), cv2.IMREAD_UNCHANGED)
+    _, pixel, scale = look_up(grip, follower, point)
+    if depth is None or not (depth > 0).any():
+        return True
+    return by_color.hidden(depth, pixel, float(np.median(depth[depth > 0])) / grip.scene['fx'])
 
 
 def object_at(grip, follower, point, max_mm=MAX_DISTANCE):

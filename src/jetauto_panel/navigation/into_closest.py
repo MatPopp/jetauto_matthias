@@ -32,7 +32,7 @@ from jetauto_panel.drive.navigate import Navigator
 from jetauto_panel.drive.takeover import JOYSTICK
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
 from jetauto_panel.grip.drive_closer import BESIDE as GRIP_BESIDE, EXACT, NEARER
-from jetauto_panel.grip.grip_object import NothingThere, object_at, only_one_near
+from jetauto_panel.grip.grip_object import NothingThere, is_hidden, object_at, only_one_near
 from jetauto_panel.grip.plan import FLAT, WRONG_WAY, plan_place, safe_way
 from jetauto_panel.grip.planner import Planner
 from jetauto_panel.grip.put_into import HELD_THINGS, LOWER
@@ -868,11 +868,17 @@ class IntoClosest:
                     raise Refused(JOYSTICK)
         if self.steps < 2 or not self.stands_still() or not grip.arm_waits_near_imaging():
             grip.go_imaging()
-        grip.find_grips()
         point = self.place_of(thing)
-        try:
-            index = object_at(grip, self.click, point, OFF_OBJECT)
-        except NothingThere:
+        for last in (False, True):
+            grip.find_grips()
+            try:
+                index = object_at(grip, self.click, point, OFF_OBJECT)
+                break
+            except NothingThere:                       # neither by its height nor by its color
+                index = None
+                if last or not is_hidden(grip, self.click, point):
+                    break
+        if index is None:
             self.store.forget_marker(thing.id)
             gone = 'Nothing lies at the place of the object, it was taken out of the map'
             try:

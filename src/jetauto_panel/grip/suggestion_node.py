@@ -4,7 +4,7 @@
 together with the folder where the image was saved. grip/grip_widget.py uses it to grip.
 
 Only looks at the camera images, it does not move anything. The rules are in feature_definitions/grip_conditions.md,
-the calculation is in grip/suggestion.py.
+the calculation is in grip/suggestion.py, and in grip/by_color.py for what the depth image does not show.
 
     python -m jetauto_panel.grip.suggestion_node
 
@@ -31,6 +31,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
 from std_srvs.srv import Trigger
+
+from jetauto_panel.grip import by_color
 
 
 class GripSuggestionNode(Node):
@@ -116,7 +118,7 @@ class GripSuggestionNode(Node):
                 raise RuntimeError('no camera_info')
             got_image = time.monotonic()
             rgb, depth = self.to_arrays(*pair)
-            result = self.suggest_grips(rgb, depth, self.K)
+            result = by_color.add(self.suggest_grips(rgb, depth, self.K), rgb, depth, self.K)
             calculated = time.monotonic()
 
             folder = self.get_parameter('capture_folder').value

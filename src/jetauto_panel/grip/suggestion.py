@@ -97,6 +97,7 @@ class Grip:
     rating: str
     problems: list = field(default_factory=list)
     slope: float = math.nan           # how steeply the top rises between the fingers (mm per mm), see top_slope()
+    by_color: bool = False            # its height is not known, see grip/by_color.py
 
 
 @dataclass

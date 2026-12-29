@@ -363,7 +363,7 @@ class World:
                                      abort=lambda: state.update(aborted=True), result=lambda: problem or 'fine')
 
     def go(self):
-        with mock.patch.object(go, 'look_up', self.look_up):
+        with mock.patch.object(go, 'look_up', self.look_up), mock.patch.object(ic, 'is_hidden', lambda *a: False):
             self.action.start(self.thing)
             self.action.thread.join(20)
         return self.action.text
@@ -474,7 +474,7 @@ class Chain(unittest.TestCase):
         for when in ('drive', 'grip'):
             world = World(thing=(1.5, 0.0) if when == 'drive' else (0.23, 0.0))
             world.nav.slow = 2.0
-            with mock.patch.object(go, 'look_up', world.look_up):
+            with mock.patch.object(go, 'look_up', world.look_up), mock.patch.object(ic, 'is_hidden', lambda *a: False):
                 world.action.start(world.thing)
                 end = time.monotonic() + 10
                 while not world.log and time.monotonic() < end:

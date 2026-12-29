@@ -37,6 +37,23 @@ grip, never a worse one.
    differ by less than half the size of the first one, and never by more than 20 mm. Something that stands on the floor
    therefore does not become part of it, even if the colors are close (example: `data/rope_mouse_scene`).
 
+### Seen by their color (`grip/by_color.py`, 2026-12-30)
+
+The depth camera has hardly any readings on dark pens and shiny metal (blue pen: 3 - 7 % of its pixels). So a patch is a thing, too, if
+
+- its color is clearly another one than that of the floor around it (25 or more in a and b of Lab; brightness does not count), **and**
+- at least half of its depth readings are missing, or they lie 2.5 mm or more above the floor around it.
+
+A colored pattern on the floor has valid, flat readings and is no thing. What was found by height stays as it is, unless it is only a scrap of the
+patch. Its height is taken as 8 mm, and the gripper always feels for the floor on the way down (`feel_the_floor()`).
+
+| At the noted place: color | Depth | What the tidying does |
+|---|---|---|
+| different | half or more missing, or raised | grips it |
+| different | valid and flat | a pattern: takes the mark out |
+| like the floor | valid and flat | gone: takes the mark out |
+| like the floor | half or more missing | one more image, then as above |
+
 ## B. What makes a good grip
 
 A grip is a pair of opposite edges of an object, with a finger on each side.

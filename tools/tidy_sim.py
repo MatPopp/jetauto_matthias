@@ -579,7 +579,7 @@ class World:
 
     def run(self, seconds):
         self.store.add_area('rect', [(-1.4, -1.6), (2.0, 1.6)])
-        with mock.patch.object(go, 'look_up', self.look_up), mock.patch.object(ic, 'object_at', go.object_at):
+        with mock.patch.object(go, 'look_up', self.look_up), mock.patch.object(ic, 'object_at', go.object_at), mock.patch.object(ic, 'is_hidden', lambda *a: False):
             time.sleep(1.0)
             self.tidy.start(next(iter(self.store.areas.values())))
             end = time.monotonic() + seconds

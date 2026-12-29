@@ -566,8 +566,8 @@ class GripWidget:
     DEEPEST = 7.0          # mm further down than the fingertips should touch the floor by calculation: then there is none
 
     def can_feel(self, plan):
-        """Something flat, with the gripper level, beside which the fingers go down to the floor."""
-        return is_flat(plan) and is_level(plan) and plan.target[2] < geo.FLOOR_Z + self.THIN
+        """Something flat, with the gripper level, beside which the fingers go down to the floor. Always if its height is not known."""
+        return is_flat(plan) and is_level(plan) and (plan.target[2] < geo.FLOOR_Z + self.THIN or bool(plan.grip.get('by_color')))
 
     def feel_the_floor(self, plan, opening):
         """From just above it, 1 mm at a time, until the fingertips press on it a little. Then as high that they touch it when they
