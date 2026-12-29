@@ -122,6 +122,16 @@ class Planning(unittest.TestCase):
         first = geo.tip_position(plan.path[-1] + (way[0] - plan.path[-1]) * 0.3, 4)
         self.assertLess(np.abs(first[:2] - (190, 10)).max(), 10)
 
+    def test_way_back_from_beside_the_robot(self):
+        """Where the camera had followed an object to the side: every later drive failed with "lift it first", and tidying up was over."""
+        goal = np.array([521, 361, 310, 72, 515], float)
+        for start in ((842, 359, 306, 120, 515), (865, 360, 306, 127, 515), (180, 359, 306, 120, 515)):
+            way = safe_way(start, goal, IMAGING, 61)
+            self.assertIsNotNone(way, start)
+            np.testing.assert_allclose(way[-1], goal)
+            self.assertEqual((way[0][0], way[0][2]), (start[0], start[2]))             # first up, then around
+            self.assertGreater(geo.tip_position(way[0], 61)[2], geo.tip_position(np.array(start, float), 61)[2])
+
 
 @unittest.skipIf(gw is None, 'ROS 2 is not sourced')
 class Execution(unittest.TestCase):

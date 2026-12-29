@@ -425,10 +425,14 @@ def way_is_free(start, goal, reach, floor_z, leaving=True, allowed=lambda q: Tru
     return True
 
 
+RAISED = 240             # pulses of servo 2
+
+
 def safe_way(start, goal, imaging_pose, opening=0.0, floor_z=geo.FLOOR_Z):
     """Servo positions to go through from start to goal, or None if every way touches something.
 
-    The servos move evenly between two positions. If the gripper is low, it is first lifted straight up.
+    The servos move evenly between two positions. If the gripper is low, it is first lifted straight up. If nothing else goes, the arm is
+    raised where it is: turned far to the side, low beside the robot, a tenth of all positions had no way.
     """
     reach = geo.tip_offset(opening)[0]
 
@@ -445,6 +449,9 @@ def safe_way(start, goal, imaging_pose, opening=0.0, floor_z=geo.FLOOR_Z):
         lifted = _lift(start, opening, floor_z + 60)
         if lifted is not None:
             ways = [[lifted] + way for way in ways] + ways[1:]
+    else:
+        raised = start + RAISED * (np.arange(len(start)) == 1)
+        ways += [[raised, goal], [raised, imaging_pose, goal]]
     for way in ways:
         points = [start] + way
         if all(is_free(a, b, i == 0) for i, (a, b) in enumerate(zip(points, points[1:]))):
