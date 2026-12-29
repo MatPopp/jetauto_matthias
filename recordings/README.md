@@ -20,7 +20,7 @@ messages. `film_*.jpg`: small pictures, `event_*`: color and depth image at ever
 | `run_1229_fourth` | 12-29 09:12, 716 s | fourth run: 12 put in | `86cef49` | `tests/test_fourth_run.py` |
 | `run_1229_fifth` | 12-29 10:09, 626 s | fifth run: 11 put in, flat things missed | `83b3115`, `1a62f6a` | `tests/test_fifth_run.py`, `data/sixth_run`, `tests/test_sixth_run.py` |
 | `run_1229_sixth` | 12-29 23:01, 882 s | sixth run: 13 put in, a third box that was none, lidar lost | `1a62f6a` | `data/sixth_run`, `tests/test_sixth_run.py`, `search/finder.py` (`COLORED`, `COVERED`), `search/memory.py` (`BARE`, `STANDS`), `robot/lidar_watch.py` |
-| `run_1230_seventh` | 12-30 02:02, 747 s | seventh run: 13 of 13 put in, 50 s each. A box mark 55 instead of 33 cm long, blue pen never gripped, 26 stops | see below | see below |
+| `run_1230_seventh` | 12-30 02:02, 747 s | seventh run: 13 of 13 put in, 50 s each. A box mark 55 instead of 33 cm long, blue pen never gripped, 26 stops | `14bca85`, `dbbf752`, `5abd469` | `data/seen_by_color`, `tests/test_by_color.py`, `tests/test_seventh_run.py`, `grip/by_color.py`, `search/memory.py` (`usual_size`), `drive/navigate.py` (`turns_least`), `drive/spot_driver.py` (`within_reach`) |
 
 `tidying/scripts_1229`: scripts that evaluated them, not maintained. `still.py`: how long nothing moved.
 
@@ -31,15 +31,15 @@ scan, all transforms, servos, map, marks, each with its time.
 
 | Recording | Date, length | Content, result | Commit | Used in |
 |---|---|---|---|---|
-| `run_1230_0152` | 12-30 01:52, 78 s | two boxes, 36 s of driving. Cut before the USB dropout. Its map began with bad lidar data (two drivers) | | |
-| `run_1230_0157` | 12-30 01:57, 204 s | **main recording:** two boxes and toys, 9.3 m around them, 240 image pairs | see below | see below |
+| `run_1230_0152` | 12-30 01:52, 78 s | two boxes, 36 s of driving. Cut before the USB dropout. Its map began with bad lidar data (two drivers) | `14bca85` | `search/lidar_box.py` (`MOUNT`), to compare with |
+| `run_1230_0157` | 12-30 01:57, 204 s | **main recording:** two boxes and toys, 9.3 m around them, 240 image pairs | `be38633`, `14bca85` | `data/box_location`, `tests/test_box_location.py`, `search/lidar_box.py` (`MOUNT`), `search/search_node.py` (`IMAGE_LATE`, `SCAN_LATE`), `search/finder.py` (`LOW_BOX`, `BEHIND`) |
 | `uncontrolled_1230_0153` | 12-30 01:53, 100 s | what was cut off: the USB hub dropped out, the robot drove on uncontrolled while the odometry stood still | | |
 
 ## Gripping, calibration, search
 
 | Recording | Date | Content | Commit | Used in |
 |---|---|---|---|---|
-| `gripping/run_1228_2043` | 12-28 20:43 | 147 images with the grips tried by hand | `86cef49`, `1a62f6a` | `grip/grip_widget.py` (when fingers touch each other), grip search compared before and after a change |
+| `gripping/run_1228_2043` | 12-28 20:43 | 147 images with the grips tried by hand | `86cef49`, `1a62f6a`, `dbbf752` | `grip/grip_widget.py` (when fingers touch each other), grip search compared before and after a change |
 | `calibration/floor_1229` | 12-29 10:40 | the gripper pressed on the floor | `83b3115` | `grip/grip_widget.py` (`feel_the_floor`), `tools/ARM_CALIBRATION.md` |
 | `calibration/ball_1229` | 12-29 11:10 | the ball seen from many positions of the arm | `83b3115` | `data/arm_calibration_2026_12_29`, `arm/geometry.py`, `tests/test_arm_calibration.py` |
 | `search/missed_objects_1228` | 12-28 10:08 | which objects the search missed, and why | `0eb2225` | `data/missed_objects_scene` |
@@ -61,3 +61,5 @@ scan, all transforms, servos, map, marks, each with its time.
 | `tidy_2026_12_29` | `86cef49` | first and second run | `tests/test_recorded_faults.py` |
 | `arm_calibration_2026_12_29` | `83b3115` | `calibration/ball_1229`, `floor_1229` | `tests/test_arm_calibration.py` |
 | `sixth_run` | `1a62f6a` | fifth and sixth run | `tests/test_sixth_run.py` |
+| `box_location` | `14bca85` | `boxes/run_1230_0157`, `tidying/run_1230_seventh` (toys) | `tests/test_box_location.py` |
+| `seen_by_color` | `dbbf752` | `tidying/run_1230_seventh`, `gripping/run_1228_2043` (screwdriver) | `tests/test_by_color.py` |
