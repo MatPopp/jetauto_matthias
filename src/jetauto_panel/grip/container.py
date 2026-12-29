@@ -89,6 +89,17 @@ class Rim:
         x, y = xy[0] - self.point[0], xy[1] - self.point[1]
         return c * x + s * y, -s * x + c * y
 
+    def wall_at(self, points, reach, least=8, even=10.0):
+        """How far behind the front rim (mm, negative: before it) the points (n, 2; base_link) of the lidar show the wall below it. None if
+        there are too few within `reach`, or if they are no wall along the rim."""
+        c, s = math.cos(self.direction), math.sin(self.direction)
+        x, y = (np.asarray(points, float).reshape(-1, 2) - self.point[:2]).T
+        inwards, left = c * x + s * y, -s * x + c * y
+        a, b = (math.inf if end is None else end for end in self.ends)
+        near = inwards[(np.abs(inwards) < reach) & (left < a) & (left > -b)]
+        off = float(np.median(near)) if len(near) >= least else None
+        return off if off is not None and np.median(np.abs(near - off)) < even else None
+
     def sidewards(self, margin=60.0):
         """How far left of the click the object goes in: 0, or away from a near end of the rim, or the middle."""
         left, right = self.ends

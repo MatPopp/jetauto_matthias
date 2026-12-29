@@ -185,7 +185,7 @@ class World:
         self.fault, self.blocks, self.blocked_at, self.held_since, self.aims = fault, 0, None, None, []
         self.posts = [Box(x, y, 0.03, 0.03, 0.0, 400) for x, y in scene.get('posts', ())]
         self.things = [Thing(*t) for t in scene['things']]
-        self.held, self.misses = None, []
+        self.held, self.misses, self.drops = None, [], []
         self.chassis = Chassis(scene['robot'])
         self.map_odom = matrix(scene['robot'])
         self.arm = Arm(self)
@@ -283,6 +283,7 @@ class World:
                                     types.SimpleNamespace(mode='2D', state='running'))
         self.chain.spot_driver, self.chain.planner, self.chain.steps = self.spot_driver, self.planner, steps
         self.chain.put_into, self.chain.follower = self.put_into, self.follower
+        self.chain.walls = lambda: None if self.lidar.points is None else (1000.0 * self.lidar.points, time.monotonic() - self.lidar.scan_time)
         self.tidy = td.Tidy(self.chain, self.store)
         self.closing = False
         threads = [self.physics, self.lidar_loop, self.map_loop] + [lambda: self.load(busy)] * (busy > 0)
@@ -411,6 +412,12 @@ class World:
                          f'{np.c_[arm[:, :2], -below][wall & (below > 0)][:4].round().tolist()} of {len(arm)}, held {arm[-1].round()}')
 
     def dropped(self, at):
+        robot = self.chassis.true
+        for box in self.boxes:                  # mm from the robot's middle to the box, and from the nearest wall to where it falls
+            inside = (np.array([box.long / 2, box.wide / 2]) - np.abs(box.local(at))).min()
+            apart = np.maximum(np.abs(box.local(robot[:2])) - (box.long / 2, box.wide / 2), 0)
+            if inside > 0:
+                self.drops.append((round(1000 * float(np.linalg.norm(apart))), round(1000 * float(inside))))
         thing, self.held = self.held, None
         box = next((b for b in self.boxes if b.inside(at)), None)
         thing.at, thing.done = at, box is not None
@@ -698,7 +705,7 @@ def summary(world, state):
     done = sum(t.done for t in world.things)
     return dict(away=f'{done} of {len(world.things)}', seconds_per_object=round((last - first) / max(1, done), 1),
                 nothing_moves=f'{100 * still.mean():.0f} %', both_move=f'{100 * ((part[:, 1] > 0) & (part[:, 2] > 0)).mean():.0f} %',
-                hits={k: round(v, 3) for k, v in world.hits.items()}, beside=len(world.misses), camera=on_the_way(world), end=state[:160], pauses=longest)
+                hits={k: round(v, 3) for k, v in world.hits.items()}, beside=len(world.misses), stood_and_inside_mm=str(world.drops), camera=on_the_way(world), end=state[:160], pauses=longest)
 
 
 def main():

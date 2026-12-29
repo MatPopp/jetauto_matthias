@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
+from jetauto_panel.arm.profile import profile
 FLAT = 35.0              # mm: what is not higher is only gripped well if both fingertips are at the same height,
 LEVEL = 3.0              # so far apart at most with the gripper open. A lighter was missed three times with 9 - 11, held once with 5
 WRONG_WAY = 'it can only be gripped lengthwise'      # GripPlan.problem if none of its grips is allowed (grip/grip_widget.py)
@@ -51,6 +52,7 @@ class GripPlan:
     inwards: float = 0.0                       # how far behind the front rim it is released (mm),
     reaches_middle: bool = True                # and if that is as far as wanted
     free: object = None                        # free(servos 1 - 5): is that away from the container?
+    at_once: bool = False                      # and the arm need not stop on the way there, see plan_release()
 
 
 def is_flat(plan):
@@ -174,6 +176,11 @@ class PutIntoConfig:
     behind_edge: float = 60.0      # without an opening: aim for this far behind the edge
     tries: int = 4                 # so many places without a free way there, then it gives up
     steep: float = 0.5             # mm of a lower release that one degree of tilt is worth
+    below_rim: float = 50.0        # it lets go so far below the rim if the arm gets there,
+    falls: float = 150.0           # and with the object not higher above the bottom. Deeper only takes longer.
+    # Where straight down gets neither that low nor below the rim, it only dips: servos 2 - 4 by so many steps, 5 - 6 cm in 0.5 s. Straight down it
+    # was 3 cm in 1.4 s at a rim 24 cm high (16 of 16 on 2026-12-30)
+    dip: float = 30.0
 
 
 # GripPlan.free of a put-into plan. Not closures: a plan comes back from another process (grip/planner.py)
@@ -195,8 +202,13 @@ class _Clear:
             points, self.beside if beside is None else beside, self.above if above is None else above)
 
 
-def _anywhere(q):
+def _anywhere(q, **clearance):
     return True
+
+
+def _low_enough(rim, hangs, cfg):
+    """z of the tips where it lets go. The bottom counts as on the floor: rim.inside is only the lowest place that was seen."""
+    return geo.FLOOR_Z + max(cfg.step, min(rim.height - cfg.below_rim, cfg.falls + hangs))
 
 
 def plan_put_into(held, rim, now, correction=(0, 0, 0), config=None, with_way=True):
@@ -257,7 +269,7 @@ def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear, l
             if above is None:
                 continue
             lowest, at = above, z
-            for z in np.arange(z - cfg.step, geo.FLOOR_Z, -cfg.step):
+            for z in np.arange(z - cfg.step, _low_enough(rim, hangs, cfg) - cfg.step, -cfg.step):
                 q = solve(z, lowest)
                 if q is None or not all(free(above + (q - above) * share) for share in np.linspace(0, 1, 6)[1:]):
                     break
@@ -277,12 +289,57 @@ def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear, l
                         plan.problem = reason
                         return plan
                     continue
+            if at - geo.FLOOR_Z > max(rim.height, cfg.falls + hangs):
+                lowest = _dip(above, free, width, cfg.dip)
+                at = float(geo.tip_position(lowest, width)[2] - lift[2])
             plan.path, plan.tilt, plan.way = [above, lowest], tilt, way
             plan.target = (*rim_seen.place(inwards, sidewards), at)
             plan.inwards, plan.reaches_middle = float(inwards), inwards == middle
             return plan
     plan.problem = reason
     return plan
+
+
+def _dip(above, free, width, steps):
+    """The lowest place of the tips that servos 2 - 4 reach with a short movement."""
+    ways = [np.array([0.0, a, b, c, 0.0]) for a in (-steps, -steps / 2, 0.0) for b in (-steps, -steps / 2, 0.0) for c in (-steps, -steps / 2, 0.0)]
+    for way in sorted(ways, key=lambda way: geo.tip_position(above + way, width)[2]):
+        if not way.any() or all(free(above + share * way) for share in (0.33, 0.67, 1.0)):
+            return above + way
+
+
+def plan_release(held, rim, now, correction, ahead, limits, period):
+    """All that is needed before the arm goes over the rim. ahead: the plan made for about this place while the robot drove there, or
+    None. It is taken if it is free here, too. limits, period: how the arm moves (arm/profile.py)."""
+    plan = ahead and fits_here(ahead, rim, now, correction, limits, period)
+    if plan:
+        return plan
+    plan = plan_put_into(held, rim, now, correction)
+    if plan.problem:
+        plan = plan_let_go_here(held, rim, now, correction) or plan
+    if not plan.problem:
+        plan.at_once = _free_along(plan.free, now, [*plan.way, plan.path[1]], limits, period)
+    return plan
+
+
+def _free_along(free, now, way, limits, period, **clearance):
+    points = profile([now, *way], limits, period)
+    return all(free(p.q, **clearance) for p in points[len(points) // 8:])       # it may start close to it
+
+
+def fits_here(plan, rim, now, correction, limits, period):
+    """The plan for the place where the robot stands really, up to 2.5 cm beside: None if it does not fit there."""
+    cfg = PutIntoConfig()
+    if plan.problem:
+        return None
+    inwards, _ = rim.seen_at(plan.target[:2])
+    if inwards < cfg.least_inside or rim.opening and inwards > rim.opening - cfg.behind_rim:
+        return None
+    clear = cfg.clearances[-1][1]
+    free = replace(plan.free, rim=rim.moved(shift=tuple(correction[:2])))
+    if not _free_along(free, now, [*plan.way, plan.path[1]], limits, period, above=clear, beside=clear):
+        return None
+    return replace(plan, free=free, inwards=float(inwards), at_once=True)
 
 
 def plan_let_go_here(held, rim, now, correction=(0, 0, 0), config=None):
@@ -307,7 +364,7 @@ def plan_let_go_here(held, rim, now, correction=(0, 0, 0), config=None):
     free = _Clear(thing, seen, reach, geo.FLOOR_Z + correction[2], lift, clear, clear)
 
     lowest = now
-    for z in np.arange(tips[2] - cfg.step, geo.FLOOR_Z, -cfg.step):
+    for z in np.arange(tips[2] - cfg.step, _low_enough(rim, held.target[2] - geo.FLOOR_Z, cfg) - cfg.step, -cfg.step):
         q = geo.solve((*(tips[:2] + correction[:2]), z + correction[2]), pose[:3, 1], tilt, width, lowest)
         if q is None or not all(free(now + (q - now) * share) for share in np.linspace(0, 1, 6)[1:]):
             break
@@ -338,7 +395,7 @@ def place_to_stand(held, rim, now, correction=(0, 0, 0)):
     """(distance, plan): so far (mm) before the rim the robot's middle has to stand, facing it. None: the arm does not
     get over it from anywhere. The robot's front is 160 mm ahead of its middle."""
     for clearance in PutIntoConfig.clearances:
-        for distance in (200.0, 180.0):
+        for distance in (220.0, 210.0, 200.0):               # nearer it has touched the container in the simulation
             plan = plan_put_into(held, rim.ahead(distance), now, correction, PutIntoConfig(clearances=(clearance,)), False)
             if not plan.problem:
                 return distance, plan

@@ -100,6 +100,8 @@ NARROW = 0.3                 # m of detour that a place is worth where it can tu
 FACES = 0.15                 # rad it may look past what it drives to
 TURNS_SLOWLY = 0.3           # rad/s: faster, the direction of the rim is up to 10 deg wrong
 CUT_OFF = 30.0               # mm: a rim must be this much further from the camera than HELD_THINGS
+WALL = 60.0                  # mm from where the map has the front of a box: there the lidar has to see it
+FLAP = 20.0                  # mm a part of the rim is higher than the rest: a flap that stands up. 5 without
 STILL = 2.0                  # servo steps the arm may move between two images that are used
 TURNING = 0.10               # m of way that turning by 1 rad is worth
 # How much of the smooth way (plan of 2026-12-28) is used, for trying it on the robot step by step: 1 planning only, 2 short
@@ -663,9 +665,14 @@ class Beside:
     def __init__(self, chain, box, place, follows=True):
         self.chain, self.box, self.place, self.follows = chain, box, place, follows
         self.first, self.lately, self.told = np.array(chain.pose_in_odom(place)), deque(), np.zeros(2)
+        self.lock = threading.Lock()           # the driver asks, and the thread that moves the arm
 
     def off(self):
         """(x, y) in odom, m."""
+        with self.lock:
+            return self.measure()
+
+    def measure(self):
         now, box = time.monotonic(), self.box
         if not self.follows:
             return 0.0, 0.0
@@ -709,6 +716,54 @@ def follows_freely(start, goal, opening, floor_z):
     return not any(geo.collision([*q, start[4]], reach, floor_z) for q in followed(start, goal))
 
 
+def alike(a, b):
+    """Arguments of a calculation that lead to the same result, as good as it matters: nothing has moved by 2 cm."""
+    if isinstance(a, Room):
+        return isinstance(b, Room)
+    if isinstance(a, Marker):
+        return isinstance(b, Marker) and a.kind == b.kind and alike((a.x, a.y, a.height), (b.x, b.y, b.height))
+    if isinstance(a, (list, tuple)):
+        return isinstance(b, (list, tuple)) and len(a) == len(b) and all(map(alike, a, b))
+    if isinstance(a, (float, np.floating)):
+        return isinstance(b, (float, np.floating)) and abs(a - b) < 0.02
+    return a == b
+
+
+class Ahead:
+    """What will be needed next is calculated while the arm still closes the gripper, or lets go. On 2026-12-30 the robot stood 1 s after
+    each grip, and 0.7 s after each object it had put in, only to find out where to go."""
+    FRESH = 6.0              # s, the map may have changed
+
+    def __init__(self, calculate):
+        self.calculate, self.done, self.thread = calculate, [], None
+
+    def begin(self, work, failed=lambda e: None):
+        """work(): in a thread of its own, calls get() with what will be asked for."""
+        if self.thread is not None and self.thread.is_alive():
+            return
+
+        def run():
+            try:
+                work()
+            except Exception as e:             # it is calculated when it is needed, then
+                failed(e)
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def get(self, function, *args):
+        thread = self.thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(2.0)                   # it is about to have it
+        now = time.monotonic()
+        self.done = [d for d in self.done if now - d[0] < self.FRESH]
+        for _, of, given, result in self.done:
+            if of is function and alike(given, args):
+                return result
+        result = self.calculate(function, *args)
+        self.done = [*self.done, (time.monotonic(), function, args, result)]
+        return result
+
+
 class IntoClosest:
     PERIOD = 0.1
 
@@ -734,7 +789,11 @@ class IntoClosest:
         self.known = {}                        # id: container that was in the map since something was to be gripped
         self.blocked = False                   # the newest grip ended as a servo was blocked on the way down
         self.wrong = []                        # rad in the map: closing directions that were blocked
+        self.rims = []                         # [(marker, [mm], [mm])]: how high the rims of containers were measured, and see wall_of()
+        self.wall = None                       # mm, the newest one
         self.steps, self.put_into = STEPS, None          # put_into: grip/put_into.py, for the way in one go
+        self.ahead = Ahead(self.calculate)
+        self.next_thing = lambda: None         # the marker that is probably gripped after this one, "Tidy area" knows it
 
     # ------------------------------------------------------------------ for the user interface
 
@@ -808,6 +867,7 @@ class IntoClosest:
         """on: another drive follows at once, which begins with backing off from the container. Else see back_off()."""
         if self.put_into is not None:
             self.put_into.leaves_backing_off = bool(on) and self.steps >= 4
+            self.put_into.letting_go = (lambda back: self.think_ahead(lambda: self.think_of_next(back))) if on else lambda back: None
 
     def run(self, work):
         outcome = NOT_GRIPPED
@@ -884,10 +944,48 @@ class IntoClosest:
         thing = gripped[0]
         self.grip.allowed = lambda plan: self.right_way(thing, plan)
         self.grip.matters = lambda top: math.dist(top[:2], self.place_of(thing)[:2]) < MATTERS
+        self.grip.on_closing = lambda: self.think_ahead(lambda: self.think_of_container(gripped[0]))
         try:
             self.grip_the_right_way(gripped)
         finally:
             self.grip.allowed = self.grip.matters = lambda _: True
+            self.grip.on_closing = lambda: None
+
+    def think_ahead(self, work):
+        self.ahead.begin(work, lambda e: self.grip.node.get_logger().info(f'{NAME}: not calculated ahead: {str(e) or type(e).__name__}'))
+
+    def think_of_container(self, thing):
+        """The gripper closes on the thing: where will the robot drive then?"""
+        room, start = self.room(), self.robot()
+        for box in self.in_order(thing, containers_near(self.boxes(), thing)):
+            if self.place_before(room, start, box, [m for m in self.markers() if m.id != thing.id and not same(m, box)]) is not None:
+                return
+
+    def think_of_next(self, back):
+        """The arm lets go, then the robot backs off so far (m): what next?"""
+        thing = self.next_thing()
+        if thing is None:
+            return
+        x, y, yaw = self.robot()
+        room, start = self.room(), (x - back * math.cos(yaw), y - back * math.sin(yaw), yaw)
+        self.ahead.get(can_be_put_away, room, start, thing, self.markers(), self.under())
+        others = [m for m in self.markers() if m.id != thing.id]
+        if not in_front(room, start, thing, others):
+            self.ahead.get(place_to_stand, room, start, thing, others, None, self.under())
+
+    def under(self):
+        return BESIDE if self.steps < 2 else UNDER
+
+    def in_order(self, thing, boxes, crooked=()):
+        """The containers, the one to try first at the beginning."""
+        return sorted(boxes, key=lambda m: (m.id in crooked, m.id in self.doubted, self.gone(m)))
+
+    def place_before(self, room, start, box, others, not_from=None):
+        """Where the robot stands before a container, (x, y, yaw) or None. Square to a box, as "Put into" drives on: at an angle, things may
+        be in its way."""
+        if self.steps >= 2 and is_box(box):
+            return self.ahead.get(place_before_box, room, start, box, others, not_from, (PASSING, UP_TO))
+        return self.ahead.get(place_to_stand, room, start, box, others, not_from, self.under())
 
     def place_of(self, thing):
         """Where it lies in base_link, mm: as seen on the way, else as in the map."""
@@ -992,7 +1090,7 @@ class IntoClosest:
             if not left:
                 self.no_way = bool(tried) and not skip and not_from is None
                 raise Refused(why)
-            left.sort(key=lambda m: (m.id in crooked, m.id in self.doubted, self.gone(m)))
+            left = self.in_order(thing, left, crooked)
             self.box = left[0]
             try:
                 if self.steps >= 3 and self.put_into is not None and not_from is None and left[0].id not in crooked:      # a second try is a careful one
@@ -1020,6 +1118,7 @@ class IntoClosest:
                                          'The robot is at x {:.2f} m, y {:.2f} m, {:.2f} rad'.format(*self.robot()))
         try:
             pixel = self.look_for(box)
+            stands, self.wall, walls = self.put_into and self.put_into.odometry.pose, None, self.walls() if self.steps >= 3 else None
         except NotThere as e:                  # seen on 2026-12-29: seven times to a box that was none
             self.known.pop(box.id, None)
             self.store.forget_marker(box.id)
@@ -1034,6 +1133,9 @@ class IntoClosest:
             raise
         self.text = 'putting it in.'
         result = self.do(menu.PUT_INTO, pixel)
+        if walls is not None and self.put_into is not None and self.put_into.rim is not None and self.grip.held is None:
+            self.wall = self.put_into.from_pose(stands).wall_at(walls[0], WALL)             # the lidar saw it from where it stood and looked
+            self.note_rim(box)
         if self.grip.held is not None:
             self.doubted.add(box.id)
             self.no_way = box.id in crooked    # it was tried at an angle, as things lie before all sides of all containers
@@ -1042,24 +1144,30 @@ class IntoClosest:
 
     def in_one_go(self, box):
         """Drives to the container and puts it in without stopping. False: the rim was not seen on the way, it stands before the
-        container then. Or it has not set off: only on a short, straight way with room to turn."""
+        container then. Or it has not set off: to one whose rim was not measured before only on a short, straight way with room to turn."""
         self.check()
         self.wait_for_the_arm()
         room, box, start = self.room(), self.now(box), self.robot()
         others = [m for m in self.markers() if not same(m, box)]
-        if is_box(box):
-            place = self.calculate(place_before_box, room, start, box, others)
-        else:
-            place = self.calculate(place_to_stand, room, start, box, others, None, UNDER)
-        if place is None or math.dist(start[:2], place[:2]) >= SHORT or not room_to_turn(room, start, place, box, others):
+        place = self.place_before(room, start, box, others)
+        height = self.rim_height(box) if follows_lidar(box) else None
+        if place is None or math.dist(start[:2], place[:2]) >= (SHORT if height is None else LONG) or \
+                height is None and not room_to_turn(room, start, place, box, others):
             return False
+        if height is not None:
+            box = replace(box, height=height / 1000.0)
         rim, arm = self.rim_from(box, place, start), self.looking_at(box, place)
+        if height is not None:                 # the mark is where the lidar sees the wall, see at_wall()
+            off = -float(np.median(self.rims_of(box)[2]))
+            rim = rim.moved(shift=(math.cos(rim.direction) * off, math.sin(rim.direction) * off))
         self.grip.node.get_logger().info(f'{NAME}: into the container in one go, from ' + '({:.2f}, {:.2f}, {:.2f}) past '.format(*start) +
                                          '({:.2f}, {:.2f}, {:.2f})'.format(*place))
-        self.text, self.last_image, self.arm_was = 'putting it in.', time.monotonic(), None
+        self.text, self.last_image, self.arm_was, self.wall = 'putting it in.', time.monotonic(), None, None
         done, always, there = [], self.obstacles(others, box), Beside(self, box, place, follows_lidar(box)).pose
         self.with_the_arm(menu.PUT_INTO, lambda: done.append(self.put_into.on_the_way(
-            rim, there, arm, lambda: self.rim_on_the_way(box, place), always, is_box(box))))
+            rim, there, arm, lambda: self.rim_on_the_way(box, place), always, is_box(box), None if height is None else lambda rim, pose: self.at_wall(box, rim, pose))))
+        if done[0] and 'by the lidar' not in self.put_into.unseen:
+            self.note_rim(box)
         self.stood = self.robot()[:2]
         self.grip.node.get_logger().info(f'{NAME}: the rim on the way: ' + (' | '.join(self.put_into.unseen[-4:]) or 'seen at once'))
         if self.put_into.note:
@@ -1067,6 +1175,47 @@ class IntoClosest:
         if not done[0]:
             self.grip.node.get_logger().info(f'{NAME}: the rim was not seen on the way, looks standing still')
         return done[0]
+
+    def note_rim(self, box):
+        """The camera has just measured it. With a flap that stands up it has to look every time."""
+        rim, old = self.put_into.rim, self.rims_of(box)
+        self.rims = [r for r in self.rims if r is not old]
+        if rim.highest - rim.height < FLAP:
+            heights, walls = old[1:] if old else ([], [])
+            self.rims.append((box, [*heights, rim.height][-3:], [*walls, *[self.wall] * (self.wall is not None)][-3:]))
+
+    def rims_of(self, box):
+        return next((r for r in self.rims if same(r[0], box)), None)
+
+    def rim_height(self, box):
+        """mm, None if it is not known well enough to put something in without an image. The mark says up to 4 cm less. The sides of a box are
+        not equally high: the highest."""
+        known = self.rims_of(box)
+        return max(known[1]) if known is not None and known[2] else None
+
+    def walls(self):
+        """(points of the lidar (n, 2) in base_link, mm, s since they were measured), None without current ones."""
+        scan = self.source.scan
+        if scan is None:
+            return None
+        age = time.time() - scan.header.stamp.sec - scan.header.stamp.nanosec * 1e-9 + lidar_box.LATE
+        return (1000.0 * lidar_box.points(scan.ranges, scan.angle_min, scan.angle_increment), age) if 0.0 <= age < 0.5 else None
+
+    def wall_of(self, rim, pose):
+        """How far behind the rim, as it was seen from `pose`, the lidar sees the wall below it now, mm. None if there is none."""
+        walls, twist = self.walls(), getattr(self.put_into.odometry, 'twist', None)
+        if walls is None or twist is None or abs(twist[2]) > TURNS_SLOWLY:
+            return None
+        return self.put_into.from_here(rim, pose).wall_at(walls[0] - np.multiply(twist[:2], walls[1]), WALL)      # the robot has driven on since
+
+    def at_wall(self, box, rim, pose):
+        """The rim (seen from `pose`) where the lidar sees the front of the box now, None if it does not. The camera sees the rim further away
+        than the lidar the wall, 23 mm on 2026-12-30, and the arm is adjusted to the camera: as far as when the camera saw it, then."""
+        off = self.wall_of(rim, pose)
+        if off is None:
+            return None
+        off -= float(np.median(self.rims_of(box)[2]))
+        return rim.moved(shift=(math.cos(rim.direction) * off, math.sin(rim.direction) * off))
 
     @staticmethod
     def rim_from(box, place, robot):
@@ -1127,6 +1276,7 @@ class IntoClosest:
                         aim = np.asarray(self.in_base(replace(box, x=place[0], y=place[1], outline=[]), robot)[0])
                         c, s = math.cos(rim.direction), math.sin(rim.direction)
                         rim = rim.beside(float((aim - rim.point[:2]) @ (-s, c)))
+                    self.wall = self.wall_of(rim, then)
                     return rim, then
                 why = (f'opening {rim.opening}, {math.dist(rim.point, front):.0f} mm from the front, '
                        f'height {rim.height:.0f} instead of {high:.0f} mm')
@@ -1135,8 +1285,7 @@ class IntoClosest:
 
     def check_containers(self, thing, clears=False):
         """Before anything is gripped: raises Refused if no container can be reached from the object, unless clears."""
-        problem = self.calculate(can_be_put_away, self.room(), self.start_pose(), self.now(thing), self.markers(),
-                                 BESIDE if self.steps < 2 else UNDER)
+        problem = self.ahead.get(can_be_put_away, self.room(), self.start_pose(), self.now(thing), self.markers(), self.under())
         if problem == 'the object':
             raise Unreachable(self.no_place(problem))
         if problem and not clears:
@@ -1247,12 +1396,12 @@ class IntoClosest:
             self.back_off()
             return marker
         place = None
-        if box:                                # square to it, as "Put into" drives on: at an angle, things may be in its way
-            self.square = place = self.calculate(place_before_box, room, start, marker, others, not_from, (PASSING, UP_TO))
+        if box:
+            self.square = place = self.place_before(room, start, marker, others, not_from)
             if place is None and square:
                 raise NoSquarePlace(f'things lie before every side of the container at x {marker.x:.2f} m, y {marker.y:.2f} m')
         if place is None:
-            place = self.calculate(place_to_stand, room, start, marker, others, not_from, BESIDE if self.steps < 2 else UNDER)
+            place = self.ahead.get(place_to_stand, room, start, marker, others, not_from, self.under())
         if place is None:
             raise Unreachable(self.no_place(name))
         # The arm goes at once to where it is needed there

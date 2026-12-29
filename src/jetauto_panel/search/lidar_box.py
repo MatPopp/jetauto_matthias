@@ -11,6 +11,7 @@ import numpy as np
 # 9 mm further forward, 21 mm further left at the robot, and all turned by -3.0 deg. The lidar agrees with the odometry within 0.5 deg, so it is
 # the arm with the camera that is turned; that stays as it is, since gripping was calibrated with it
 MOUNT = 0.0388, -0.0186, math.pi + math.radians(3.0)
+LATE = 0.018               # s, the stamp of a scan comes so much later than the odometry (recordings/boxes/run_1230_0157)
 LOWEST = 0.15              # m, a lower box may be under the beams
 AROUND = 0.08              # m around the box: these points may belong to it
 POINTS, ON_A_SIDE = 8, 4   # at least so many, and so many on a side that counts as seen

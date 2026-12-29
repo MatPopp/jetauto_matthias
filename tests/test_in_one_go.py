@@ -17,6 +17,7 @@ from helpers import fast_clock
 try:
     import tidy_sim
     from jetauto_panel.grip import grip_object as go
+    from jetauto_panel.grip.container import Rim
     from jetauto_panel.navigation import into_closest as ic
     from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, Marker
     from jetauto_panel.tracking import click_target_widget as ctw
@@ -217,6 +218,88 @@ class OnTheWay(unittest.TestCase):
         self.assertEqual(self.chain.outcome, ic.DONE, self.chain.text)      # it has looked standing still
         self.assertTrue(world.things[0].done)
         self.assertEqual(world.hits, {})
+
+    def knows_the_rim(self):
+        """As after the first object that was put into it."""
+        self.chain.rims = [(m, [200.0], [0.0]) for m in self.chain.markers() if m.kind == CONTAINER]
+
+    def test_a_known_box_needs_no_image(self):
+        """On 2026-12-30 the robot stood 3 s before the container to look at it, 13 of 16 times, although the lidar saw where it is."""
+        world = self.make()
+        self.knows_the_rim()
+        with mock.patch.object(self.chain, 'rim_on_the_way', lambda *a: None):
+            self.start()
+            self.ended()
+        self.assertEqual(self.chain.outcome, ic.DONE, self.chain.text)
+        self.assertTrue(self.logged('by the lidar') and not self.logged('was not seen on the way'), world.events)
+        self.assertTrue(world.things[0].done)
+        self.assertEqual((world.hits, world.misses), ({}, []))
+
+    def test_a_known_box_that_is_gone(self):
+        """Its mark is still there, but nothing stands there: it must not let go above the floor."""
+        world = self.make()
+        self.knows_the_rim()
+        self.start()
+        self.until(lambda: world.held is not None)
+        world.boxes = []
+        with mock.patch.object(self.chain, 'walls', lambda: (np.array([[1000.0 * x, 900.0] for x in np.linspace(-1, 1, 60)]), 0.05)):
+            self.ended()
+        self.assertNotEqual(self.chain.outcome, ic.DONE)
+        self.assertIsNotNone(world.held, world.events)
+        self.assertFalse(self.logged('by the lidar'))
+
+    def test_a_known_box_with_something_in_the_way(self):
+        """Around it, without a stop: the two things lie where the robot could not turn."""
+        world = self.make(things=[(0.24, 0.0, 30), (0.33, -0.22, 30)], boxes=[(1.35, 0.2, 0.30, 0.40, 0.2, 200)])
+        self.knows_the_rim()
+        self.start()
+        self.ended()
+        self.assertEqual(self.chain.outcome, ic.DONE, self.chain.text)
+        self.assertTrue(self.logged('in one go') and not self.logged('was not seen on the way'), world.events)
+        self.assertTrue(world.things[0].done and not world.things[1].pushed)
+
+    def test_the_camera_sees_the_rim_further_away_than_the_lidar(self):
+        """23 mm in the eighth run. The arm is adjusted to the camera, so the rim has to be as far as the camera saw it."""
+        world = self.make()
+        box = next(m for m in self.chain.markers() if m.kind == CONTAINER)
+        rim = Rim(200.0, 200.0, (420.0, 0.0), 0.0, 250.0, 0.0, ends=(150.0, 150.0))
+        wall = lambda x: lambda: (np.array([[x, y] for y in np.linspace(-140, 140, 20)]), 0.05)
+        self.chain.rims = [(box, [200.0], [-23.0])]
+        with mock.patch.object(self.chain, 'walls', wall(397.0)):
+            self.assertAlmostEqual(self.chain.at_wall(box, rim, world.follower.pose).point[0], 420.0, delta=1.0)
+        with mock.patch.object(self.chain, 'walls', wall(387.0)):
+            self.assertAlmostEqual(self.chain.at_wall(box, rim, world.follower.pose).point[0], 410.0, delta=1.0)
+        self.chain.rims = [(box, [200.0], [])]
+        self.assertIsNone(self.chain.rim_height(box))              # the lidar has not seen it yet
+
+    def test_the_scan_as_it_comes_from_the_lidar(self):
+        """The simulation gives the points without it."""
+        def scan(age):
+            stamp = time.time() - age
+            return types.SimpleNamespace(header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=int(stamp), nanosec=int(stamp % 1 * 1e9))),
+                                         ranges=[None, 0.4, float('inf')], angle_min=math.pi, angle_increment=0.01)
+        chain = types.SimpleNamespace(source=types.SimpleNamespace(scan=scan(0.1)))
+        points, age = ic.IntoClosest.walls(chain)
+        self.assertEqual(points.shape, (1, 2))
+        self.assertAlmostEqual(points[0, 0], 439, delta=5)         # the lidar is mounted back to front, 4 cm before the middle
+        self.assertAlmostEqual(age, 0.118, delta=0.03)
+        for old in (scan(2.0), None):
+            chain.source.scan = old
+            self.assertIsNone(ic.IntoClosest.walls(chain))
+
+    def test_only_noted_without_a_flap(self):
+        self.make()
+        box = next(m for m in self.chain.markers() if m.kind == CONTAINER)
+        put, rim = self.world.put_into, lambda height, highest: types.SimpleNamespace(height=height, highest=highest)
+        self.assertIsNone(self.chain.rim_height(box))
+        self.chain.wall = -23.0
+        for height in (230.0, 241.0, 236.0):
+            put.rim = rim(height, height + 4)
+            self.chain.note_rim(box)
+        self.assertEqual(self.chain.rim_height(box), 241.0)
+        put.rim = rim(236.0, 300.0)
+        self.chain.note_rim(box)
+        self.assertIsNone(self.chain.rim_height(box))
 
     def test_the_arm_stays_above_the_container_if_it_cannot_back_off(self):
         """The next drive must not move the arm before the gripper is clear of the rim."""

@@ -244,6 +244,7 @@ class Tidy:
     def run(self):
         try:
             self.chain.goes_on(True)
+            self.chain.next_thing = self.likely_next
             while True:
                 thing = self.next_thing()
                 if thing is not None:
@@ -256,6 +257,7 @@ class Tidy:
             self.text = f'Ended by an error: {str(e) or type(e).__name__}.' + self.chain.still_held()
         finally:
             self.chain.goes_on(False)
+            self.chain.next_thing = lambda: None
             self.chain.hold_off = lambda: ''
             self.last_thread = self.chain.thread
             self.store.show_tidied(None)
@@ -349,18 +351,25 @@ class Tidy:
 
     def notice(self):
         """Remembers since when each thing lies where it is, also while something else is done. Returns things()."""
-        things, now, before = self.things(), self.clock(), self.since
-        self.since = {}
+        things, now, before, since = self.things(), self.clock(), self.since, {}
         for m in things:
-            place, since = before.get(m.id, (None, now))
+            place, then = before.get(m.id, (None, now))
             stays = place is not None and math.dist(place, (m.x, m.y)) < MOVED
-            self.since[m.id] = (place, since) if stays else ((m.x, m.y), now)
+            since[m.id] = (place, then) if stays else ((m.x, m.y), now)
+        self.since = since                                   # at once: likely_next() asks from another thread
         return things
 
     def next_thing(self):
         """The nearest one that can be tried now, or None."""
-        things, now = self.notice(), self.clock()
-        things = [m for m in things if now - self.since[m.id][1] >= SETTLED and not self.failures.waits(m.x, m.y)]
+        return self.nearest(self.notice())
+
+    def likely_next(self):
+        """The same, but asked by the chain while it still puts something in."""
+        return None if self.ending.is_set() else self.nearest(self.things())
+
+    def nearest(self, things):
+        now, since = self.clock(), self.since
+        things = [m for m in things if m.id in since and now - since[m.id][1] >= SETTLED and not self.failures.waits(m.x, m.y)]
         if not things:
             return None
         if self.clearing:

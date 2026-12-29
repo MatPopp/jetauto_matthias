@@ -138,6 +138,7 @@ def without_robot(points):
     return points[~of_robot(points)]
 
 
+TOUCHES = 0.03                       # m: so deep inside the outline of the robot something it touches may seem to be
 LIDAR_HEIGHT = 107.0                 # mm: the plane of the lidar in base_link
 ARM_BAND = 40.0                      # mm above and below that plane: parts of the arm there may be seen,
 ARM_AROUND = 0.045                   # m around them lidar points are the arm's (it moves between scan and servo reading)
@@ -209,7 +210,9 @@ def clearance(points, direction, ignore=None, limits=Limits(), reach=1.0):
 
     # What is within the margin already (a wall beside it) only blocks if this way leads towards it
     near = within(points) & (to_body(points - 0.005 * u) >= to_body(points)) & (to_body(points) > 0)
-    points = points[~near]
+    # Touched, or seen a bit too near: not in the way either if the robot leaves it at once. It could not back off from a container
+    left = (to_body(points) == 0) & (to_body(points - TOUCHES * u) > 0)
+    points = points[~near & ~left]
     if not len(points):
         return reach, None
     for s in np.arange(0.0, reach + 1e-9, 0.005):

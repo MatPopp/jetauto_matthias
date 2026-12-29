@@ -17,11 +17,10 @@ import numpy as np
 
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import MotionError, Refused, Stopped
-from jetauto_panel.arm.profile import profile
 from jetauto_panel.grip.action import PutAction
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
 from jetauto_panel.grip.planner import Planner
-from jetauto_panel.grip.plan import TOO_HIGH, place_to_stand, plan_let_go_here, plan_put_into, reach_of_rim
+from jetauto_panel.grip.plan import TOO_HIGH, place_to_stand, plan_put_into, plan_release, reach_of_rim
 from jetauto_panel.tracking import menu
 from jetauto_panel.tracking import object_tracker as tracking
 from jetauto_panel.drive.approach import MAX_DISTANCE
@@ -30,6 +29,7 @@ from jetauto_panel.drive.takeover import JOYSTICK
 BEFORE = 600.0           # mm before the rim it passes, square to it. There it looks again and raises the arm
 NEAREST = 400.0          # ... or here, if it is nearer already
 WAITS = 330.0            # mm before the rim: not nearer until the arm is raised
+STOPS = 20.0             # mm: so much before the place where it is sent the robot stops (14 - 24 in the eighth run)
 RAISED = 30.0            # servo steps: this near to where it was sent counts as raised. Servo 3 is up to 18 behind up there
 RAISING = 0.8            # s after the last command until it has to be there
 LOOK_AGAIN = 700.0       # mm: a rim that was nearer when it was clicked is known well enough
@@ -43,7 +43,9 @@ CLEAR = 0.05             # m the gripper ends up before the front rim, after bac
 SAME = 30.0, 15.0, math.radians(4)        # mm, mm, rad: two measurements of the rim while driving agree (place, height, direction)
 FROM_MAP = 150.0         # mm the rim may be from where the map says
 PATIENCE = 1.5           # s it stands before the container without having measured the rim
-AS_PLANNED = 10.0, math.radians(2)        # mm, rad: so near to where it should stand, the plan made on the way is good
+AT_ONCE = 0.30, 0.50     # m, rad from the place before the container: from there on a rim that is known counts, without an image
+FOLLOWS = 0.3            # share of what the lidar sees it beside its place, at every step of the last bit. 1 would follow its noise
+RISES = 0.40, 0.60       # m, rad: the arm is not raised farther away, it reaches far out before the robot then
 
 
 class PutInto(PutAction):
@@ -66,6 +68,8 @@ class PutInto(PutAction):
         self.obstacles = tuple                  # (): places (n, 2) in odom it must not drive over, from the map
         self.aim = None                         # (x, y) in odom, m: it goes in straight ahead of there, where the way is free
         self.leaves_backing_off = False         # the caller goes on with a drive, which begins with backing off
+        self.plan_ahead = None                  # GripPlan, made while it drives the last bit
+        self.letting_go = lambda back: None     # called when the arm goes down: the robot will back off so far (m) then
 
     def check(self, spot):
         if not isinstance(spot.rim, Rim):
@@ -77,7 +81,7 @@ class PutInto(PutAction):
             aim = tracking.odom_to_base((1000.0 * self.aim[0], 1000.0 * self.aim[1], 0.0), self.seen_from)
             self.rim = spot.rim.beside(spot.rim.seen_at(aim[:2])[1])
         self.note, self.has_driven, self.trouble = '', False, None
-        self.other_height = False
+        self.other_height, self.plan_ahead = False, None
         self.raised.clear()
 
     def place_of(self, spot):
@@ -93,13 +97,30 @@ class PutInto(PutAction):
         """The rim seen from where the robot stands now."""
         return _seen_from(self.rim, self.seen_from, self.odometry.pose)
 
+    def from_here(self, rim, then):
+        """A rim measured at the pose `then`."""
+        return _seen_from(rim, then, self.odometry.pose)
+
+    def from_pose(self, pose):
+        """The rim seen from another pose of the robot."""
+        return _seen_from(self.rim, self.seen_from, pose)
+
     def plan(self, target):
         grip = self.grip
         self.say('Planning ...')
         rim, now, correction = self.rim_now(), grip.mover.arm, grip.config['correction_mm']
         self.log_input('plan', rim)
-        plan = self.calculate(plan_put_into, grip.held, rim, now, correction)
-        return self.calculate(plan_let_go_here, grip.held, rim, now, correction) or plan if plan.problem else plan
+        ahead, mover = self.plan_ahead, grip.mover
+        plan = self.calculate(plan_release, grip.held, rim, now, correction, ahead, mover.FREE, mover.PERIOD)
+        if ahead is not None:
+            used = not plan.problem and not ahead.problem and np.array_equal(plan.path, ahead.path)
+            grip.node.get_logger().info(f'Put into: the plan made on the way {"fits" if used else "does not fit, a new one"}')
+        return plan
+
+    def think_ahead(self):
+        """The arm is raised, the robot drives the last bit: already plans the rest for where it will stand."""
+        grip = self.grip
+        self.plan_ahead = self.calculate(plan_put_into, grip.held, self.rim.ahead(self.stand), grip.mover.arm, grip.config['correction_mm'])
 
     def calculate(self, function, *args):
         """A planning function of grip/plan.py. STOP ends the waiting for it."""
@@ -172,7 +193,7 @@ class PutInto(PutAction):
         def goal():
             rim, pose = self.rim_now(), self.odometry.pose
             up = self.raised.is_set()
-            place = rim.place(-(self.stand if up else max(WAITS, self.stand)), rim.sidewards())
+            place = rim.place(-(self.stand - STOPS if up else max(WAITS, self.stand)), rim.sidewards())
             return _metres(place, pose), pose.yaw + rim.direction, rim.place(0.0, rim.sidewards())[0] / 1000.0 - 0.05, not up
         self.setting_off()
         via = _metres(rim.place(-min(BEFORE, max(NEAREST, far)), rim.sidewards()), pose)
@@ -190,6 +211,7 @@ class PutInto(PutAction):
             if self.other_height:
                 self.where_to_stand()
             self.get_up()
+            self.think_ahead()
         except Exception as e:
             self.trouble = e
 
@@ -252,12 +274,13 @@ class PutInto(PutAction):
 
     # ------------------------------------------------------------ in one go
 
-    def on_the_way(self, rim, place, arm, find, always, square=False):
+    def on_the_way(self, rim, place, arm, find, always, square=False, known=None):
         """As an action of the arm: drives to `place` while the arm points the camera at the container, measures the rim on the
         way, raises the arm, drives up and puts it in, all without stopping. Returns False if the rim was not seen: the robot then
         stands at the place. rim: as the map has it, seen from here. place() -> (x, y, yaw) in odom. arm: servos 1 - 5.
         find() -> (Rim, OdomPose of the robot at that moment) in a new depth image, or None. always(): obstacles, (n, 2) in odom.
-        square: the container is a box, its direction in the map can be trusted."""
+        square: the container is a box, its direction in the map can be trusted. known: its height was measured before, so it need not
+        be seen again. known(rim, pose) -> the same rim where the lidar sees its wall now, or None if it does not."""
         grip, mover, odometry = self.grip, self.grip.mover, self.odometry
         self.last_text, self.taken_over, self.note, self.trouble = '', False, '', None
         self.other_height, self.has_driven, self.owes = False, True, None
@@ -270,15 +293,18 @@ class PutInto(PutAction):
             raise Refused(f'Nothing to put down: {grip.empty_reason}')
         self.rim, self.seen_from = rim, odometry.pose
         self.arm_there, self.at_place, self.enough, self.plan_ahead = None, None, False, None
-        arm_thread = threading.Thread(target=self.measure_and_raise, args=(np.array(arm, float), find, square), daemon=True)
+        self.place, self.first_place, self.rises = place, place(), False
+        arm_thread = threading.Thread(target=self.measure_and_raise, args=(np.array(arm, float), find, square, known), daemon=True)
 
         def goal():
             if not self.measured.is_set():
                 x, y, yaw = place()
                 return (x, y), yaw, None, True
+            if known is not None:
+                self.follow(known)
             rim, pose = self.rim_now(), odometry.pose
             up = self.raised.is_set()
-            to = rim.place(-(self.stand if up else max(WAITS, self.stand)), rim.sidewards())
+            to = rim.place(-(self.stand - STOPS if up else max(WAITS, self.stand)), rim.sidewards())
             return _metres(to, pose), pose.yaw + rim.direction, rim.place(0.0, rim.sidewards())[0] / 1000.0 - 0.05, not up
 
         def passing():
@@ -292,12 +318,12 @@ class PutInto(PutAction):
             return self.gave_up
         # what the lidar does not see of the container itself: until it stands before it
         pose = odometry.pose
-        known = [_metres((x + d * math.cos(rim.direction), y + d * math.sin(rim.direction)), pose)
-                 for x, y, _ in rim.line for d in np.arange(0.0, (rim.opening or 0.0) + 1, 50.0)]
+        body = [_metres((x + d * math.cos(rim.direction), y + d * math.sin(rim.direction)), pose)
+                for x, y, _ in rim.line for d in np.arange(0.0, (rim.opening or 0.0) + 1, 50.0)]
         arm_thread.start()
         try:
             with mover.timing.measure('driving'):
-                ok, reason = self.driver.drive_up(place()[:2], goal, passing, known, cancelled, self.say, always(), quick=True)
+                ok, reason = self.driver.drive_up(place()[:2], goal, passing, body, cancelled, self.say, always(), quick=True)
         finally:
             self.enough = True
             with mover.timing.measure('waiting for the arm'):
@@ -307,7 +333,7 @@ class PutInto(PutAction):
             raise self.trouble
         if not ok and reason == JOYSTICK:
             self.check_drive(ok, reason)
-        if not self.measured.is_set() or self.gave_up:
+        if not self.measured.is_set() or self.gave_up or not ok and not self.rises:
             self.unseen.append(f'the drive ended: {reason}')
             return False
         self.check_drive(ok, reason)
@@ -323,9 +349,27 @@ class PutInto(PutAction):
         return bool(self.at_place) and twist is not None and max(abs(twist[0]), abs(twist[1])) < 3.0 and abs(twist[2]) < 0.02 and \
             math.dist((now.x, now.y), (then.x, then.y)) < 5.0 and abs(now.yaw - then.yaw) < 0.01
 
-    def measure_and_raise(self, arm, find, square):
+    def expected(self, then, map_rim, start):
+        """The rim as the map has it now, seen from the pose `then`: the place before it moves as the mark does."""
+        x, y, _ = self.place()
+        moved = tracking.OdomPose(start.x + 1000.0 * (x - self.first_place[0]), start.y + 1000.0 * (y - self.first_place[1]), start.yaw)
+        return _seen_from(map_rim, moved, then)
+
+    def follow(self, known):
+        """The rim to where the lidar sees its wall, while the robot drives up to it. With one image taken while it still turned, the robot ran
+        1 cm into the box in the simulation."""
+        there = known(self.rim, self.seen_from)
+        if there is not None:
+            self.rim = self.rim.moved(shift=tuple(FOLLOWS * (a - b) for a, b in zip(there.point, self.rim.point)))
+
+    def is_near(self, distance, angle):
+        """To the place before the container, nearly facing it."""
+        (x, y, yaw), pose = self.place(), self.odometry.pose
+        return math.dist((x, y), (pose.x / 1000.0, pose.y / 1000.0)) < distance and abs(math.remainder(yaw - pose.yaw, math.tau)) < angle
+
+    def measure_and_raise(self, arm, find, square, known):
         """While the robot drives."""
-        grip, mover, map_rim = self.grip, self.grip.mover, self.rim
+        grip, mover, map_rim, start = self.grip, self.grip.mover, self.rim, self.seen_from
         try:
             found = [None]
             planning = threading.Thread(target=self.prepare, args=(map_rim, arm, found), daemon=True)
@@ -334,12 +378,19 @@ class PutInto(PutAction):
             self.arm_there, before = time.monotonic(), None
             while not self.enough:
                 mover.check_stop()
+                if known is not None and self.is_near(*AT_ONCE):
+                    then = self.odometry.pose
+                    expected = self.expected(then, map_rim, start)
+                    rim = known(expected, then)
+                    if rim is not None:
+                        self.unseen.append('by the lidar')
+                        break
                 seen = find()
                 if seen is None:
                     mover.wait(0.03)
                     continue
                 rim, then = seen
-                expected = _seen_from(map_rim, self.seen_from, then)
+                expected = self.expected(then, map_rim, start)
                 if self.agree(rim, expected, FROM_MAP, math.inf, math.radians(7 if square else 60)):
                     if self.stands_since(then) or \
                             before is not None and self.agree(rim, _seen_from(before[0], before[1], then), *SAME):
@@ -361,17 +412,21 @@ class PutInto(PutAction):
                                                                           *expected.point[:2], expected.direction, map_rim.height))
             self.rim, self.seen_from = rim, then
             planning.join()
-            if found[0] is None or abs(rim.height - map_rim.height) > 5:
+            if found[0] is None or abs(rim.height - map_rim.height) > 10:
                 self.prepare(rim, arm, found)
             if found[0] is None:
                 raise Refused(f'The rim is {rim.height / 10:.0f} cm high, {TOO_HIGH}')
             self.stand, self.raised_plan = found[0]
             self.measured.set()
+            while not self.is_near(*RISES) and self.at_place is None:
+                if self.enough:                 # the drive has ended before
+                    return
+                mover.wait(0.03)
             if self.before_the_rim() < WAITS - 20:         # the arm would touch it
                 raise Refused('Too near to the container to raise the arm')
+            self.rises = True
             self.get_up()
-            correction = grip.config['correction_mm']
-            self.plan_ahead = self.calculate(plan_put_into, grip.held, rim.ahead(self.stand), mover.arm, correction)
+            self.think_ahead()
         except Exception as e:
             self.trouble = e
 
@@ -396,13 +451,6 @@ class PutInto(PutAction):
         return rim.point[0] * math.cos(rim.direction) + rim.point[1] * math.sin(rim.direction)
 
     def plan_now(self):
-        """The plan made on the way if the robot stands where that was for, else a new one."""
-        ahead, rim = self.plan_ahead, self.rim_now()
-        if ahead is not None and not ahead.problem:
-            meant = self.rim.ahead(self.stand)
-            off = math.dist(rim.place(0.0, rim.sidewards()), meant.place(0.0, meant.sidewards()))
-            if off <= AS_PLANNED[0] and abs(math.remainder(rim.direction - meant.direction, math.tau)) <= AS_PLANNED[1]:
-                return ahead
         with self.grip.mover.timing.measure('plan after arriving'):
             plan = self.plan(None)
         if plan.problem:
@@ -416,15 +464,16 @@ class PutInto(PutAction):
         grip, mover = self.grip, self.grip.mover
         grip.hovering = None
         start = np.array(mover.arm, float)
-        self.say('Putting it in ...' if plan.reaches_middle else 'Putting it in, not in the middle: the arm does not reach further ...')
-        with mover.timing.measure('over the rim'):
-            self.move([*plan.way, plan.path[1]], plan)
-            self.arrive()
-            grip.release()
-            self.move([plan.path[0]], plan)
-        # The arm stays up there. The robot backs off until the gripper is out over the front rim: whatever moves the
+        # The arm stays up there afterwards. The robot backs off until the gripper is out over the front rim: whatever moves the
         # arm next does not know that there is a container
         back = max(BACK, plan.inwards / 1000.0 + CLEAR)
+        self.letting_go(back)
+        self.say('Putting it in ...' if plan.reaches_middle else 'Putting it in, not in the middle: the arm does not reach further ...')
+        with mover.timing.measure('over the rim'):
+            self.move([*plan.way, plan.path[1]], plan.at_once)
+            self.arrive()
+            grip.release()
+            self.move([plan.path[0]])
         if self.leaves_backing_off and self.has_driven:
             self.owes = back, self.odometry.pose
             grip.say('Put in.')
@@ -437,7 +486,7 @@ class PutInto(PutAction):
             if self.has_driven:
                 self.note += f' (did not back off: {reason}. The arm is still above it)'
             else:                                                       # the way it came is known to be free
-                self.move([*reversed(plan.way[:-1]), start], plan)
+                self.move([*reversed(plan.way[:-1]), start])
                 self.note += f' (did not back off: {reason})'
         grip.say('Put in.')
 
@@ -450,15 +499,11 @@ class PutInto(PutAction):
             if np.abs(at - mover.arm).max() <= self.grip.LOW_OFF or before is not None and np.abs(at - before).max() < 1:
                 return
 
-    def move(self, way, plan):
-        """In one go if the rounded corners are free, else with a stop at each."""
+    def move(self, way, at_once=False):
+        """at_once: in one go, else with a stop at each corner: rounded it may touch something."""
         mover = self.grip.mover
-        points = profile([mover.arm, *way], mover.FREE, mover.PERIOD)
-        if len(way) == 1 or all(plan.free(p.q) for p in points[len(points) // 8:]):       # it may start close to it
-            mover.move_path(way)
-        else:
-            for q in way:
-                mover.move(q)
+        for part in [way] if at_once else [[q] for q in way]:
+            mover.move_path(part)
 
     def work(self, target):
         super().work(target)

@@ -85,6 +85,7 @@ class GripWidget:
         self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach or badly placed
         self.allowed = lambda plan: True     # which grips find_grips() may take
         self.matters = lambda top: True      # for which objects (top in base_link) find_grips() plans: that takes long
+        self.on_closing = lambda: None       # called when the fingers begin to close
         self.planner = Planner()             # the app gives it one with a process of its own
         self.labels = None             # which object a pixel of the image belongs to: index + 1
         self.best_from_here = None     # the plan it came back with: not tried again
@@ -474,6 +475,7 @@ class GripWidget:
                                     ' '.join(f'{v:.0f}' for v in self.mover.read()) + f', one finger {fingers_apart(plan):.0f} mm higher')
 
         self.say('Closing ...')
+        self.on_closing()
         at, command = self.mover.close_gripper(plan.close_pulse, geo.opening_to_pulse(plan.grip['width']))
         opening, wanted = geo.pulse_to_opening(at), geo.pulse_to_opening(command)
         expected = f'{plan.grip["width"]:.0f} mm'

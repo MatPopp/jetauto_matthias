@@ -51,7 +51,7 @@ ARM_STILL, ARM_STEP = 0.5, 5  # s without the arm moving more than this many ser
 CLOSED = 250                 # servo 10 (200: open): it may hold something, then
 HELD_THINGS = 260.0          # mm: what is nearer to the camera belongs to that, as in grip/put_into.py
 MAX_AGE = 2.0                # s, an older transform does not count: its sender has ended
-IMAGE_LATE, SCAN_LATE = 0.041, 0.018     # s, the stamps come so much later than the odometry (recordings/boxes/run_1230_0157): 2 cm when turning
+IMAGE_LATE, SCAN_LATE = 0.041, lidar_box.LATE     # s, the stamps come so much later than the odometry (recordings/boxes/run_1230_0157): 2 cm when turning
 FOLLOW = 0.25                # s between looks at the walls of the boxes with the lidar
 NEWEST = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.BEST_EFFORT)
 
