@@ -284,6 +284,10 @@ class Navigator:
         self.passing = self.passing + dt if passes else 0.0
         if spin and error <= near and not ap.turn_is_free(obstacles_base(body, pose), spin * 2 * L.delay, L):
             spin = 0.0                                          # near enough: the arm turns there by itself
+            if self.via is not None:                            # there it has to stand right. It stood for two minutes (2026-12-30)
+                self.blocked += dt
+                if self.blocked > self.patience:
+                    return self.end('Stopped: no room to turn')
         rolls = self.looks and math.hypot(self.x.v, self.y.v) > L.v_min        # fast: it has not stopped yet
         if velocity == [0.0, 0.0] and spin == 0.0 and error <= near and not rolls:
             self.settled += dt

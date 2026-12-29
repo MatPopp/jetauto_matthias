@@ -266,7 +266,8 @@ Recorded situations as tests: `tests/test_sixth_run.py`. In `tools/tidy_sim.py`:
   the thing lies within 6 cm of where it should, the robot has arrived. "Grip" drives the last bit if it is more than 3.5 cm.
 - **Another place around the thing.** 6 stops because the place was not free any more after the camera had seen the thing a bit elsewhere. Now the nearest
   free place around it is taken, in steps of 10 degrees, up to 60. The distances to other things are as before.
-- **Sideways past something** with a corner of the robot in the way, instead of stopping (up to 8 cm/s).
+- **Sideways past something** with a corner of the robot in the way, instead of stopping. Also where only 2.5 - 5 cm/s would be allowed: the wheels
+  do not turn then, and it stood there for 4 s.
 - **It turns the short way.** Before it drives backwards it turns until the lidar sees the way. It did not look which side is quicker with regard to
   where it has to face at the end: before the container it turned 4.6 instead of 2 rad. Now the side with the least turning in all. The way at its side
   (95 degrees, the lidar sees 110) is enough. On a way around something it does not turn back as long as the way still bends.

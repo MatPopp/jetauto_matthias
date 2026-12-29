@@ -30,6 +30,7 @@ CHANGES = 2              # of the place, because of that
 REACHED = 0.06           # m beside where the thing should lie
 LIMIT = navigate.LIMITS.margin + 0.005     # m around the body there
 AT_MOST = 10.0           # s, and as many for each metre: ToPlace. Of 114 real drives the longest took 15 s for 0.6 - 1 m
+UP_AT_MOST = 25.0        # s, and AT_MOST for each metre: UpTo, it waits for the arm, too
 MAX_STALE = 0.5          # s without odometry
 
 
@@ -122,12 +123,16 @@ class UpTo:
     """given: (place, yaw, ahead, hold) as goal() of drive_up() says, and the pose for which it was said."""
 
     def __init__(self, via, face, known, always, quick):
-        self.passed, self.limits = False, replace(navigate.LIMITS, settle=0.0)
+        self.passed, self.limits, self.end = False, replace(navigate.LIMITS, settle=0.0), None
         self.navigator = navigate.Navigator(replace(FREE, settle=0.0) if quick else self.limits, face=face, known=known, via=via,
                                             always=always, looks=quick)
 
     def step(self, now, dt, pose, points, scan_age, given):
         (place, self.navigator.face, ahead, self.navigator.hold), then = given
+        if self.end is None:
+            self.end = now + UP_AT_MOST + AT_MOST * math.dist(pose[:2], place)
+        if now > self.end:
+            return self.navigator.end('Stopped: it does not arrive')
         if ahead is None:                                       # not measured yet: `via` is that place
             ahead, self.navigator.via = 0.35, self.navigator.via and place
         if points is not None and self.passed:
