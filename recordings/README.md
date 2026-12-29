@@ -21,6 +21,7 @@ messages. `film_*.jpg`: small pictures, `event_*`: color and depth image at ever
 | `run_1229_fifth` | 12-29 10:09, 626 s | fifth run: 11 put in, flat things missed | `83b3115`, `1a62f6a` | `tests/test_fifth_run.py`, `data/sixth_run`, `tests/test_sixth_run.py` |
 | `run_1229_sixth` | 12-29 23:01, 882 s | sixth run: 13 put in, a third box that was none, lidar lost | `1a62f6a` | `data/sixth_run`, `tests/test_sixth_run.py`, `search/finder.py` (`COLORED`, `COVERED`), `search/memory.py` (`BARE`, `STANDS`), `robot/lidar_watch.py` |
 | `run_1230_seventh` | 12-30 02:02, 747 s | seventh run: 13 of 13 put in, 50 s each. A box mark 55 instead of 33 cm long, blue pen never gripped, 26 stops | `14bca85`, `dbbf752`, `5abd469` | `data/seen_by_color`, `tests/test_by_color.py`, `tests/test_seventh_run.py`, `grip/by_color.py`, `search/memory.py` (`usual_size`), `drive/navigate.py` (`turns_least`), `drive/spot_driver.py` (`within_reach`) |
+| `run_1230_eighth` | 12-30 04:41, 927 s | eighth run: 16 of 16 put in, 48 s each, 13 stops. Hung for two minutes before a box, a box mark jumped onto the other box, 19.6 s from the grip into the box | `bdb1708`, `551daa1`, `c21b500` | `data/eighth_run`, `tests/test_eighth_run.py`, `search/memory.py` (`EXCEEDS`, `INTO`), `drive/navigate.py` and `drive/spot_driver.py` (`UP_AT_MOST`), `grip/plan.py` (`dip`), `grip/put_into.py` (`STOPS`) |
 
 `tidying/scripts_1229`: scripts that evaluated them, not maintained. `still.py`: how long nothing moved.
 
@@ -62,4 +63,5 @@ scan, all transforms, servos, map, marks, each with its time.
 | `arm_calibration_2026_12_29` | `83b3115` | `calibration/ball_1229`, `floor_1229` | `tests/test_arm_calibration.py` |
 | `sixth_run` | `1a62f6a` | fifth and sixth run | `tests/test_sixth_run.py` |
 | `box_location` | `14bca85` | `boxes/run_1230_0157`, `tidying/run_1230_seventh` (toys) | `tests/test_box_location.py` |
+| `eighth_run` | see there | `tidying/run_1230_eighth` | `tests/test_eighth_run.py` |
 | `seen_by_color` | `dbbf752` | `tidying/run_1230_seventh`, `gripping/run_1228_2043` (screwdriver) | `tests/test_by_color.py` |

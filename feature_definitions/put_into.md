@@ -97,7 +97,8 @@ If the arm reaches the container from where the robot stands, it does not drive.
    33 cm to the rim until every servo is measured to be there (30 steps at most behind its command). If one is not, the arm
    is sent there once more. If that does not help, it ends with the servo's number and the robot does not drive up. On
    2026-12-28 servo 3 ignored its commands twice, and the robot pushed the gripper into the container.
-4. It stops with the rim 20 cm ahead of its middle (4 cm before its front), or 18 cm if the arm only gets over it from there.
+4. It stops with the rim about 22 cm ahead of its middle (6 cm before its front), or up to 2 cm nearer if the arm only gets over it from there.
+   It is sent 2 cm further, since it always ends 1.5 - 2.5 cm before its goal, and the arm is planned for where it really stops.
    From the place on, the container is no obstacle for the lidar, what is in front of it still is.
 
 While it drives to the place before the container, the robot turns towards the container at the same time and drives in any
@@ -115,8 +116,9 @@ with the camera and sensor messages and take more than ten times as long. STOP e
 ### 4. Over the rim and back
 
 1. After driving up, the arm is above the rim already. Without driving it goes there first.
-2. Forward over the rim, then down as low as possible. Limits: 1 cm above the inside height, reach of the arm, and the
-   clearance: 4.5 cm above the rim and 1.5 cm to the walls. If the arm does not reach that far: 3 and 1.2 cm, then 2 and 1 cm.
+2. Forward over the rim, then down until the fingertips are 5 cm below the rim and the object is not higher than 15 cm above the floor. If straight
+   down gets neither that low nor below the rim, it only dips: shoulder, elbow and wrist by 30 steps at most, 5 - 6 cm lower in half a second.
+   Limits: reach of the arm, and the clearance: 4.5 cm above the rim and 1.5 cm to the walls. If the arm does not reach that far: 3 and 1.2 cm, then 2 and 1 cm.
    If there is no such way, but the arm holds the object over the opening already (tips at least 2 cm behind the front rim and
    above it), it is lowered as far as possible and let go there. This happens at high containers: the arm is at the end of its
    reach, and the robot stops up to 2.5 cm off.
@@ -131,7 +133,11 @@ Gripper, camera, forearm and object are checked along every movement against the
 seen inside height, the far rim and the ends of the rim. The arm starts from where it is; if it would have to pass through
 the container, it goes up first. If that is not possible either, the action is refused and the arm has to be raised by hand.
 
-The object is dropped where the arm does not reach down: about 20 cm in the tall box, nearly nothing in bowl and pan.
+The object is dropped where the arm does not reach down. At a rim 24 cm high the fingers do not get below it: in the 16 cases of 2026-12-30 the
+object fell from 26 - 30 cm, now from 26 cm on average.
+
+The plan for the way over the rim is made while the robot drives the last bit. After arriving it is only checked against the rim as it
+is seen from there (0.05 s), and made anew if it does not fit. All of that is calculated in the process of the planner.
 
 STOP, a drive key, a click and a touched joystick end the action, as for "Put down here". The object stays in the gripper
 unless it was opened already.

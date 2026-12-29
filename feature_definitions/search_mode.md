@@ -118,6 +118,9 @@ a round container keeps its shape. Views from nearer than 33 cm, or cut off and 
 - **Lidar:** four times a second, also while the arm moves, boxes higher than 15 cm go to where the lidar sees two of their walls, by 10 cm at most
   (`search/lidar_box.py`, 3 ms). If all boxes in view move alike, the map has moved: the things within 1.5 m go along. Objects were seen 3 instead of 7 cm
   beside their place, boxes 1.5 instead of 5 cm (median of the recording).
+- **Two boxes in one outline** (eighth run): the network outlined both as one while the robot stood before them, and the mark of one jumped onto the
+  other. A view that is cut off and larger than the box is ignored, the size is kept wherever the box was seen, and no view and no lidar fit moves a
+  container into another one (10 % overlap at most).
 - **Angle between camera and lidar:** 3.0 degrees. The camera is the one that is turned (lidar and odometry agree within 0.5 degrees), with the arm. The lidar
   is converted to the camera (`lidar_box.MOUNT`), because gripping depends on it.
 - **Times:** images come 41 ms, scans 18 ms later than the odometry says.

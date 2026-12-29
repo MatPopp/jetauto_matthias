@@ -290,3 +290,37 @@ Recorded situations as tests: `tests/test_seventh_run.py`, `test_by_color.py`, `
 | Before the box | It puts in without stopping, in most cases |
 | Blue pen | It is gripped across, the gripper goes down in small steps |
 | Marks of the boxes | They keep their size, and lie on the boxes also after some minutes |
+
+### After the eighth run (2026-12-30)
+
+16 of 16 gripped and put in, 13 stops, 48 s each. From the grip until it was put in 19.6 s, 6 s of that nothing moved. One hang of two minutes.
+
+- **No hang.** It stood at the place before the box and could not turn there, as two things lay beside it, and nothing ended that. Now it stops after 1 s,
+  and another way is tried. Every drive up to a container has a time limit as well.
+- **The mark of the grey box** jumped onto the other one: [search_mode.md](search_mode.md). 5 of the 13 stops happened while it was wrong.
+- **No stop to look at a box that is known.** The height of its rim is remembered after the first object (measured 23 - 24 cm, the map says 20). From then
+  on it drives into it in one go, also around things and from up to 2.5 m. The lidar has to see the front of the box where the map has it, right before the
+  robot drives up to it, else it stops and looks as before. It corrects the distance until the robot stands. The camera sees the rim 23 mm further away
+  than the lidar the wall below it (15 - 34 mm in ten cases), and the arm is adjusted to the camera, so this is measured for each box, too. A box with a
+  flap that stands up is always looked at.
+- **It plans while it drives** the last bit, and only dips into the box: [put_into.md](put_into.md), 3 and 4.
+- **What comes next is calculated ahead:** the box and the place before it while the gripper closes, the next object while the arm lets go. It counts
+  if nothing has moved by 2 cm until then.
+- **It gets away from what it touches.** In the simulation it stood 1 mm in a box, and every way was blocked, also back.
+
+Simulated, same six scenes before and after: 14.2 -> 9.6 s from the grip until it lets go (median), 29.6 -> 25.3 s per object. 65 of 65 objects put away
+in twelve scenes. Not tried on the robot yet.
+
+**Open:** right after backing off, the robot drives sideways and turns at the same time, and a corner can get up to 4 cm into the box (4 - 7 of 100 random
+cases, before these changes, too). `drive/navigate.py` checks driving and turning one by one, and from where the robot is, not from where it will be.
+
+Recorded situations as tests: `tests/test_eighth_run.py`. A known box, one that is gone, and one with things before it: `tests/test_in_one_go.py`.
+
+| Check on the robot | Good |
+|---|---|
+| First object into each box | It stops and looks at the rim, as before |
+| Every further one | It drives up without stopping, the arm rises on the way |
+| Letting go | A short dip, open, up. The object falls into the box, not onto the rim |
+| After the grip, and after letting go | It sets off at once |
+| A box carried away while it holds something | It does not let go above the floor |
+| Marks of the two boxes | They stay apart, also after some minutes |
