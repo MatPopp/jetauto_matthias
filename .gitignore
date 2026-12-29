@@ -10,3 +10,6 @@ node_modules/
 reports/truth_check/
 tests/.times.json
 logs/
+# Raw recordings: only the list is kept in git
+recordings/*
+!recordings/README.md

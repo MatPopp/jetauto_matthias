@@ -95,7 +95,7 @@ rim), and where there is no room to turn, there it creeps at 8 cm/s.
 
 ### For the stages, on the robot
 
-Same arrangement each time (4 objects, one container), somebody at STOP, a page open. Record with `logs/tidy_recording/record.py`.
+Same arrangement each time (4 objects, one container), somebody at STOP, a page open. Record with `tools/record_tidying.py`.
 
 | Stage | Check | Good |
 |---|---|---|
