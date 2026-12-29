@@ -27,8 +27,9 @@ import numpy as np
 from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.looker import ArmLooker, Tracking
 from jetauto_panel.arm.mover import Blocked, Refused as ArmRefused
-from jetauto_panel.drive.approach import GOAL, SHORTFALL, to_body
+from jetauto_panel.drive.approach import GOAL, SHORTFALL
 from jetauto_panel.drive.navigate import Navigator
+from jetauto_panel.drive.spot_driver import REACHED
 from jetauto_panel.drive.takeover import JOYSTICK
 from jetauto_panel.grip.container import NoRim, Rim, find_rim
 from jetauto_panel.grip.drive_closer import BESIDE as GRIP_BESIDE, EXACT, NEARER
@@ -40,6 +41,7 @@ from jetauto_panel.navigation.annotations import CONTAINER, MANUAL, OBJECT, Mark
 from jetauto_panel.navigation.conversions import FRONT
 from jetauto_panel.navigation.map_cleaner import paint
 from jetauto_panel.navigation.map_files import Refused
+from jetauto_panel.search import lidar_box
 from jetauto_panel.search.finder import find_things
 from jetauto_panel.search.floor import NoFloor, View
 from jetauto_panel.search.memory import LOWEST, only_floor, overlap, to_base, to_map
@@ -86,7 +88,6 @@ HIGHER = 0.0, 0.06, 0.12
 OTHER_SIDE = math.radians(45)       # so far around the container it goes for a second try from another side
 SHORT = 1.0                  # m: up to there the robot's own driver (drive/spot_driver.py) is quicker than Nav2
 ROUND_ABOUT = 1.5            # m around the robot in which it is told the walls of the map: the lidar does not see behind it
-STANDS_ON = 0.02             # m: what is this near to the body when it sets off is no obstacle, else it could not get away
 LONG = 2.5                   # m: from steps 2 on. Nav2 only if that driver finds no way: it backs up without looking
 NEAR = {OBJECT: 0.02, CONTAINER: 0.025}          # m from the place that are good enough: gripping works well up to 3.5 cm beside
 SEEN_OFF = 80.0              # mm: on the way there the camera may see the object so far beside its place in the map
@@ -427,9 +428,15 @@ def is_box(marker):
 
 
 def room_to_turn(room, start, place, box, others):
-    """Is the straight way there so free that the robot can turn on it?"""
+    """Is the straight way there so free that the robot can turn on it? What lies beside it already does not matter if the way leads away
+    from it: it turns a bit later then. That was so before 7 of 12 containers on 2026-12-30, and each cost 4 s."""
     line = np.array([start[:2], place[:2]])
-    if any(over(line, m, TURNS) for m in others) or over(line, box, TURNS):
+    way = np.linspace(*line, max(2, math.ceil(math.dist(*line) / 0.03)))
+    for m in others:
+        apart = [distance_to(m, p) for p in way]
+        if apart[-1] < TURNS or min(apart) < min(TURNS, apart[0] - 0.01):
+            return False
+    if over(line, box, TURNS):
         return False
     rows, columns = np.nonzero(room.cells >= OCCUPIED)
     walls = (np.stack([columns, rows], 1) + 0.5) * room.resolution + room.origin
@@ -645,6 +652,44 @@ class Watch:
         if 1000.0 * math.hypot(*off) < SEEN_OFF and (self.off is None or math.dist(off, self.off) > self.ANEW):
             self.off = tuple(map(float, off))
             self.target.point = (x, y, self.target.point[2])
+
+
+class Beside:
+    """How far a place before a box is beside where it was in odom when the robot set off: the lidar corrects the mark of the box
+    meanwhile (search/memory.py, follow()), and the odometry is up to 10 % off. On 2026-12-30 the robot stood 4 - 9 cm too near to
+    the box after three of nine drives, and did not see its rim from there."""
+    LATELY, ANEW, MOST = 1.5, 0.03, 0.15          # s: the middle of so long counts, the place in the map jumps for moments. m, m
+
+    def __init__(self, chain, box, place, follows=True):
+        self.chain, self.box, self.place, self.follows = chain, box, place, follows
+        self.first, self.lately, self.told = np.array(chain.pose_in_odom(place)), deque(), np.zeros(2)
+
+    def off(self):
+        """(x, y) in odom, m."""
+        now, box = time.monotonic(), self.box
+        if not self.follows:
+            return 0.0, 0.0
+        try:
+            seen = self.chain.now(box)
+            x, y, _ = self.chain.pose_in_odom((self.place[0] + seen.x - box.x, self.place[1] + seen.y - box.y, self.place[2]))
+        except (Refused, TypeError):
+            return tuple(map(float, self.told))
+        self.lately.append((now, x - self.first[0], y - self.first[1]))
+        while now - self.lately[0][0] > self.LATELY:
+            self.lately.popleft()
+        off = np.median(np.array(self.lately)[:, 1:], axis=0)
+        if self.ANEW < math.dist(off, self.told) and np.hypot(*off) < self.MOST:
+            self.told = off
+        return tuple(map(float, self.told))
+
+    def pose(self):
+        x, y = self.off()
+        return float(self.first[0] + x), float(self.first[1] + y), float(self.first[2])
+
+
+def follows_lidar(box):
+    """Does the search correct its mark with the lidar?"""
+    return box.kind == CONTAINER and is_box(box) and box.height >= lidar_box.LOWEST
 
 
 def followed(start, goal):
@@ -1012,9 +1057,9 @@ class IntoClosest:
         self.grip.node.get_logger().info(f'{NAME}: into the container in one go, from ' + '({:.2f}, {:.2f}, {:.2f}) past '.format(*start) +
                                          '({:.2f}, {:.2f}, {:.2f})'.format(*place))
         self.text, self.last_image, self.arm_was = 'putting it in.', time.monotonic(), None
-        done, always, there = [], self.obstacles(others, box), self.pose_in_odom(place)
+        done, always, there = [], self.obstacles(others, box), Beside(self, box, place, follows_lidar(box)).pose
         self.with_the_arm(menu.PUT_INTO, lambda: done.append(self.put_into.on_the_way(
-            rim, lambda: there, arm, lambda: self.rim_on_the_way(box, place), always, is_box(box))))
+            rim, there, arm, lambda: self.rim_on_the_way(box, place), always, is_box(box))))
         self.stood = self.robot()[:2]
         self.grip.node.get_logger().info(f'{NAME}: the rim on the way: ' + (' | '.join(self.put_into.unseen[-4:]) or 'seen at once'))
         if self.put_into.note:
@@ -1228,7 +1273,7 @@ class IntoClosest:
         if self.steps >= 2 and math.dist(self.start_pose()[:2], place[:2]) < LONG and self.drive_short(name, place, arm, others, to):
             return True
         self.back_off(goes_on=True)
-        if self.steps >= 2 and self.get_away(place, arm, others) and math.dist(self.robot()[:2], place[:2]) < LONG and \
+        if self.steps >= 2 and self.get_away(place, arm, others + [to] * (to is not None and to.kind == OBJECT)) and math.dist(self.robot()[:2], place[:2]) < LONG and \
                 self.drive_short(name, place, arm, others, to):               # from there it may find a way: Nav2 took 3 - 12 s
             return True
         avoid = [m for m in others if not beside(self.robot(), m)]
@@ -1304,7 +1349,6 @@ class IntoClosest:
             if len(walls):
                 walls = walls[[distance_to(m, w) > AT_THING for w in walls]]
         points = np.vstack([walls, *(border(m) for m in others)]) if len(walls) or others else np.zeros((0, 2))
-        points = points[to_body(to_base(points, start) / 1000.0) > STANDS_ON] if len(points) else points
         return lambda: self.in_odom(points)
 
     def drive_short(self, name, place, arm, others, to):
@@ -1317,6 +1361,9 @@ class IntoClosest:
         clear, there, release, problem = threading.Event(), threading.Event(), threading.Event(), []
         ended, goal = threading.Event(), self.pose_in_odom(place)
         watch = Watch(self, to, goal) if to is not None and to.kind == OBJECT and self.put_into is not None and grip.held is None else None
+        off = lambda: watch.off
+        if watch is None:
+            off = Beside(self, to, place).off if to is not None and follows_lidar(to) else None
         if not back:
             clear.set()
 
@@ -1358,7 +1405,7 @@ class IntoClosest:
             ok, reason = driver.drive_to(goal, self.obstacles(others, to, place)(), stop,
                                          near=NEAR[OBJECT if to is None else to.kind], via=via, passing=clear.set,
                                          thing=None if target is None else self.in_odom(target),
-                                         **({} if watch is None else dict(off=lambda: watch.off)))
+                                         **({} if off is None else dict(off=off)))
             ended.set()
             if clear.is_set() and self.put_into is not None:
                 self.put_into.owes = None
@@ -1382,11 +1429,21 @@ class IntoClosest:
             return False
         if problem:
             raise Refused(f'the arm did not get there ({str(problem[0]) or type(problem[0]).__name__})')
-        if ok and abs(math.remainder(place[2] - self.robot()[2], math.tau)) > (FACES if self.seen_at is None else 2 * FACES):
+        if ok and self.looks_past(place, to) > (FACES if self.seen_at is None else 2 * FACES):
             ok, reason = False, 'Stopped: no room to turn'
         if not ok:
             grip.node.get_logger().info(f'{NAME}: {reason}. "Move to pose" goes on')
         return ok
+
+    def looks_past(self, place, to):
+        """rad. Before an object the driver may have taken another place around it, facing it."""
+        turn = abs(math.remainder(place[2] - self.robot()[2], math.tau))
+        if to is None or to.kind == CONTAINER:
+            return turn
+        ahead, left = np.array((self.in_base(to)[0] if self.seen_at is None else self.seen_at.in_base(self.put_into.odometry.pose))[:2]) / 1000.0
+        if math.hypot(ahead - math.dist(place[:2], (to.x, to.y)), left) < REACHED + 0.02:            # it lies where the arm gets it
+            return 0.0
+        return min(turn, abs(math.atan2(left, ahead)))
 
     def wait_until_clear(self, arm, goal, boxes, watch, ended):
         """Until the arm can be lowered beside the containers, the robot drives meanwhile. On 2026-12-29 the gripper came down 2 cm

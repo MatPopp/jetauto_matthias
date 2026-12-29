@@ -29,6 +29,7 @@ MARGIN = 1.0                             # m the grid reaches beyond robot and s
 MEMORY = 4.0                             # s an obstacle is remembered
 SPOT_FREE = 0.06                         # m: a lidar point this near the spot means something stands there
 LIMITS = ap.Limits()                     # driving stops only if the body plus `margin` would hit something
+STANDS_ON = 0.02                         # m: what is this near to the body when it sets off is no obstacle for the way, else it could not get away
 
 
 def plan_path(start, spot, obstacles, stand=STAND, radius=RADIUS, cell=CELL):
@@ -97,12 +98,13 @@ class Navigator:
     FINAL = 0.45         # m from the spot: straight at it, if the way is free
     PASSED = 0.06        # m from `via` and
     PASSED_ANGLE = 0.15  # rad from `face`: passed
-    IN_VIEW = math.radians(80)      # it turns until the way lies this near to straight ahead (`looks`)
-    SEEN = math.radians(100)        # the lidar sees 110 deg to each side
+    IN_VIEW = math.radians(95)      # it turns until the way lies this near to straight ahead (`looks`): sideways is fine
+    SEEN = math.radians(105)        # the lidar sees 110 deg to each side
     TURNS_BACK = 0.10    # m before the end it turns to `face`
     LOOKS_BACK = 0.40    # m, the same before `via`: it measures the container from there on, turning it cannot
     BLIND = 0.08         # m/s backwards where the lidar has not looked:
     SHORT_BACK = 0.10    # m at most, from further it turns first and stands meanwhile. Unless there is no room to turn
+    ASIDE = 20, -20, 40, -40, 60, -60, 80, -80          # degrees from where it wants to go: past something, with `looks`
     BLOCKED = 3.0        # s without a way until it gives up,
     BLOCKED_SHORT = 1.0  # and with `looks`: Nav2 goes on then
     WIDER = 3.0          # s it only takes ways with RADIUS, after one was too tight for the body
@@ -116,6 +118,8 @@ class Navigator:
         near: m from the spot that are near enough. looks: backwards it turns first, so that the lidar sees the way."""
         self.always, self.near, self.looks = np.asarray(always, float).reshape(-1, 2), near, looks
         self.way_seen, self.thing = False, None            # thing: (n, 2) in odom, only the body must not touch it
+        self.around = None                            # (n, 2) in odom: the obstacles at the last step
+        self.beside = None                            # (n, 2) in odom, of `always`: so near when it set off, only the body must not touch it
         self.via, self.hold = via, False              # hold: does not end, although it has arrived
         self.backs_off = False                        # until `via`: straight back there, and slow enough to go on in any direction
         self.limits, self.object_at, self.face = limits, object_at, face
@@ -125,7 +129,7 @@ class Navigator:
         self.w = ap.Axis(limits.aw_max, limits.jerk_w)
         self.seen = {}                # (cell x, cell y) in odom -> (point, time)
         self.path, self.planned = None, -math.inf
-        self.blocked = self.settled = 0.0
+        self.blocked = self.settled = self.passing = 0.0        # s, passing: it goes sideways past something
         self.wider = -math.inf        # until then only wide ways
         self.patience = self.BLOCKED_SHORT if looks else self.BLOCKED
         self.best, self.best_time, self.best_turn = math.inf, None, math.inf
@@ -160,11 +164,15 @@ class Navigator:
         distance, bearing = float(np.hypot(*target)), math.atan2(target[1], target[0])
         if distance > ap.MAX_DISTANCE:
             return self.end(f'Stopped: the spot is {distance:.1f} m away, more than {ap.MAX_DISTANCE:.0f} m')
+        if self.beside is None:
+            apart = ap.to_body(obstacles_base(self.always, pose))
+            self.beside, self.always = self.always[(apart > 0) & (apart <= STANDS_ON)], self.always[apart > STANDS_ON]
         obstacles = self.obstacles(pose, points, now)
         if len(obstacles) and np.hypot(*(obstacles - spot).T).min() < SPOT_FREE:
             return self.end('Stopped: something stands at the spot')
 
-        body = obstacles if self.thing is None else np.vstack([obstacles, self.thing])
+        self.around = obstacles
+        body = np.vstack([obstacles, self.beside] + [self.thing] * (self.thing is not None))
         error = distance - self.stand
         turn = wrap(bearing - STAND_BEARING) if self.face is None else wrap(self.face - pose[2])
         needs = TIGHT_RADIUS if self.face is None or abs(turn) < 0.2 else RADIUS
@@ -178,7 +186,7 @@ class Navigator:
         if now - self.planned >= self.PLAN:
             self.planned = now
             self.path = plan_path(pose[:2], spot, obstacles, self.stand) or \
-                (None if wide else plan_path(pose[:2], spot, obstacles, self.stand, TIGHT_RADIUS))
+                (None if wide and not self.looks else plan_path(pose[:2], spot, obstacles, self.stand, TIGHT_RADIUS))
         if self.path is None and not straight and error > 0.03:
             self.blocked += dt
             self.settled = 0.0
@@ -217,13 +225,18 @@ class Navigator:
                 heading, to_done = turn, error - self.PASSED
                 if self.looks and not (self.via is not None and self.backs_off):
                     way = math.atan2(goal[1], goal[0])
-                    if self.way_seen and abs(way) > self.SEEN and remaining > self.SHORT_BACK:      # the way bends back
+                    turns_back = self.TURNS_BACK if self.via is None else self.LOOKS_BACK
+                    # The way bends back. Not on the last bit: there it turns to `face`, away from the way. It swung to and fro there
+                    if self.way_seen and abs(way) > self.SEEN and remaining > turns_back:
                         self.way_seen, self.best_turn = False, math.inf
                     self.way_seen |= abs(way) <= self.SEEN
-                    turns_back = self.TURNS_BACK if self.via is None else self.LOOKS_BACK
                     if remaining > (turns_back if self.way_seen else self.SHORT_BACK):
-                        # towards `face`, but the short way round, never past its back
-                        heading, to_done = float(np.clip(turn, way - self.IN_VIEW, way + self.IN_VIEW)), 0.0
+                        # towards `face`, but the lidar has to see the way
+                        (heading, face), to_done = self.turns_least(turn, way), 0.0
+                        if self.way_seen and heading * face < 0 and abs(way) <= self.SEEN:      # not back for the jitter of the way
+                            heading = 0.0
+                        elif self.way_seen:           # nor further than the spot stays in view: a way around something bends back to it
+                            heading = float(np.clip(heading, min(0.0, bearing - self.IN_VIEW), max(0.0, bearing + self.IN_VIEW)))
                         turns_first = not self.way_seen
                     if not self.way_seen:
                         speed = min(speed, self.BLIND)
@@ -242,18 +255,22 @@ class Navigator:
                 velocity = [float(speed * unit[0]), float(speed * unit[1])]
 
         text = f'Driving: {(max(0.0, error) + after) * 100:.0f} cm to go' + ('' if straight else ', around obstacles')
-        pushing = math.hypot(*velocity)
+        pushing, passes = math.hypot(*velocity), False
         if pushing > 0:
             free, hit = ap.clearance(obstacles_base(body, pose), velocity, None, L)
             allowed = ap.stopping_speed(free - L.stop_gap, L)
             if free <= L.stop_gap or allowed < L.v_min * 0.5:
-                velocity = [0.0, 0.0]
-                self.x.stop_now()
-                self.y.stop_now()
-                self.blocked += dt
+                past = self.past(body, pose, velocity) if self.looks else None
                 if self.looks and not wide:                     # another way, at once
                     self.wider, self.planned = now + self.WIDER, -math.inf
-                text = f'Blocked: something is {free * 100:.0f} cm ahead'
+                if past is not None:
+                    velocity, passes = past, True
+                else:
+                    velocity = [0.0, 0.0]
+                    self.x.stop_now()
+                    self.y.stop_now()
+                    self.blocked += dt
+                    text = f'Blocked: something is {free * 100:.0f} cm ahead'
                 if self.blocked > self.patience:
                     return self.end(f'Stopped: something is in the way, {free * 100:.0f} cm ahead')
             else:
@@ -261,6 +278,7 @@ class Navigator:
                 if allowed < pushing:
                     velocity = [v * allowed / pushing for v in velocity]
 
+        self.passing = self.passing + dt if passes else 0.0
         if spin and error <= near and not ap.turn_is_free(obstacles_base(body, pose), spin * 2 * L.delay, L):
             spin = 0.0                                          # near enough: the arm turns there by itself
         rolls = self.looks and math.hypot(self.x.v, self.y.v) > L.v_min        # fast: it has not stopped yet
@@ -271,6 +289,27 @@ class Navigator:
         else:
             self.settled = 0.0
         return self.command(dt, velocity, spin, text)
+
+    def turns_least(self, turn, way):
+        """The turn (rad) after which `way` is in view, with the least turning in all until it faces where it should, `turn` from here, and
+        how far that is from here on this way round. On 2026-12-30 it often turned the other way to the container: 4.6 instead of 2 rad."""
+        ways = []
+        for face in (turn - math.tau, turn, turn + math.tau):
+            for w in (way - math.tau, way, way + math.tau):
+                there = float(np.clip(face, w - self.IN_VIEW, w + self.IN_VIEW))
+                ways.append((abs(there) + abs(face - there), abs(there), there, face))
+        return min(ways)[2:]
+
+    def past(self, body, pose, velocity):
+        """The speed that leads past what a corner of the robot would hit, sideways, None if none does. It turns on meanwhile."""
+        points, L = obstacles_base(body, pose), self.limits
+        for degrees in self.ASIDE:
+            c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+            way = np.array([c * velocity[0] - s * velocity[1], s * velocity[0] + c * velocity[1]])
+            allowed = min(math.hypot(*velocity), ap.stopping_speed(ap.clearance(points, way, None, L)[0] - L.stop_gap, L))
+            if allowed >= L.v_min:
+                return [float(v) for v in way * allowed / np.hypot(*way)]
+        return None
 
     def command(self, dt, velocity, spin, text):
         ap.kick(self.x, self.y, velocity[0], velocity[1], self.limits.v_min)

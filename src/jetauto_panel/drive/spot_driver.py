@@ -24,6 +24,11 @@ from jetauto_panel.drive.takeover import JOYSTICK, Takeover
 FREE = replace(navigate.LIMITS, v_max=0.25, w_max=0.9, brake_w=1.2)     # while the camera does not have to follow anything
 THING = 0.10             # m around the thing it stops before: what the lidar sees there is that thing
 SLOW = 0.06              # m/s, Straight
+ASIDE = math.radians(10), 6                  # steps in which it looks for a free place around the thing, to each side
+ASKS = 0.3               # s without a way: then too
+CHANGES = 2              # of the place, because of that
+REACHED = 0.06           # m beside where the thing should lie
+LIMIT = navigate.LIMITS.margin + 0.005     # m around the body there
 AT_MOST = 10.0           # s, and as many for each metre: ToPlace. Of 114 real drives the longest took 15 s for 0.6 - 1 m
 MAX_STALE = 0.5          # s without odometry
 
@@ -45,7 +50,7 @@ class ToPlace:
 
     def __init__(self, place, always, near, via, thing):
         self.place, self.thing, self.passed = place, thing, via is None
-        self.off, self.end = np.zeros(2), None
+        self.off, self.end, self.anew, self.changes = np.zeros(2), None, False, 0       # anew: is the place still free?
         self.navigator = navigate.Navigator(replace(FREE, settle=0.0), face=place[2] if via is None else via[2], always=always,
                                             via=None if via is None else via[:2], near=near, looks=True)
         self.navigator.thing, self.navigator.backs_off = thing, via is not None
@@ -60,14 +65,57 @@ class ToPlace:
             self.place = (self.place[0] + more[0], self.place[1] + more[1], self.place[2])
             if self.thing is not None:
                 self.thing = self.navigator.thing = np.asarray(self.thing, float) + more
-            self.navigator.planned, self.navigator.best, self.navigator.best_time = -math.inf, math.inf, None
+            self.anew = True
+            self.start_again()
         if self.thing is not None and points is not None:
             points = np.asarray(points, float).reshape(-1, 2)
             points = points[np.hypot(*(points - navigate.to_base(self.thing[:1], pose)[0]).T) > THING]
+        if self.thing is not None and self.passed and (self.anew or self.changes < CHANGES and self.navigator.blocked > ASKS):
+            self.stand_elsewhere(pose)
         command = self.navigator.step(dt, pose, self.place[:2], points, scan_age, now)
         if self.navigator.via is None:
             self.passed, self.navigator.face = True, self.place[2]
+        if self.thing is not None and self.passed and not command.ok and self.within_reach(pose) and \
+                (command.done or self.navigator.blocked > ASKS or self.navigator.passing > 2 * ASKS):
+            return self.navigator.end('Arrived', ok=True)
         return command
+
+    def within_reach(self, pose):
+        """Does the thing lie nearly where it should, seen from here? It does not get nearer then: 11 times on 2026-12-30 the thing itself
+        was "in the way", 2 - 5 cm before the end. The arm reaches the rest, or the last bit is driven when the image is there."""
+        ahead, left = navigate.to_base(self.thing[:1], pose)[0]
+        return math.hypot(ahead - math.dist(self.place[:2], self.thing[0]), left) <= REACHED
+
+    def start_again(self):
+        self.navigator.planned, self.navigator.best, self.navigator.best_time = -math.inf, math.inf, None
+
+    def stand_elsewhere(self, pose):
+        """Is something in the way at the place, the nearest free one around the thing, as far from it and facing it. On 2026-12-30 it
+        stopped six times 2 - 9 cm before a place that was not free any more after the camera had seen the thing a bit elsewhere."""
+        around, middle = self.navigator.around, self.thing[0]
+        self.anew = False
+        if around is None or not len(around) or math.dist(pose[:2], self.place[:2]) <= self.navigator.near:
+            return
+        way = np.subtract(self.place[:2], middle)
+
+        def turned(angle):
+            c, s = math.cos(angle), math.sin(angle)
+            return float(middle[0] + c * way[0] - s * way[1]), float(middle[1] + s * way[0] + c * way[1]), navigate.wrap(self.place[2] + angle)
+
+        def is_free(place):
+            return np.hypot(*(around - place[:2]).T).min() > navigate.TIGHT_RADIUS + 0.01 and \
+                ap.to_body(navigate.to_base(around, place)).min() > LIMIT and \
+                ap.to_body(navigate.to_base(self.thing, place)).min() > 0.0              # it stops before it touches it
+        if is_free(self.place):
+            return
+        step, most = ASIDE
+        places = [turned(sign * i * step) for i in range(1, most + 1) for sign in (1, -1)]
+        free = [p for p in places if is_free(p)]
+        if free:
+            room = lambda p: min(navigate.RADIUS, np.hypot(*(around - p[:2]).T).min())           # its corners need that to turn
+            self.place = min(free, key=lambda p: math.dist(p[:2], pose[:2]) + 0.1 * abs(navigate.wrap(p[2] - pose[2])) - 2.0 * room(p))
+            self.navigator.blocked, self.changes = 0.0, self.changes + 1
+            self.start_again()
 
 
 class UpTo:
@@ -80,6 +128,8 @@ class UpTo:
 
     def step(self, now, dt, pose, points, scan_age, given):
         (place, self.navigator.face, ahead, self.navigator.hold), then = given
+        if ahead is None:                                       # not measured yet: `via` is that place
+            ahead, self.navigator.via = 0.35, self.navigator.via and place
         if points is not None and self.passed:
             front = then[0] + ahead * math.cos(then[2]), then[1] + ahead * math.sin(then[2])
             points = np.asarray(points, float).reshape(-1, 2)
@@ -150,7 +200,8 @@ class SpotDriver(Takeover):
         """In one go to a place right in front of something, facing it, past `via`: from there on it stands right.
 
         via: (x, y) in odom, metres. goal() -> ((x, y), yaw, ahead, hold), asked again and again: the place in odom, what it
-        drives up to begins `ahead` m before the robot's middle now (behind that the lidar sees no obstacle), hold: does
+        drives up to begins `ahead` m before the robot's middle now (behind that the lidar sees no obstacle; None: not measured, the
+        place is `via`, and moves as the mark does), hold: does
         not end there yet. passing(): called once when `via` is passed. known: obstacles until then, (n, 2) in odom.
         always: the same, also after that. quick: until `via` as fast as drive_to()."""
         def given():

@@ -275,7 +275,7 @@ class PutInto(PutAction):
         def goal():
             if not self.measured.is_set():
                 x, y, yaw = place()
-                return (x, y), yaw, 0.35, True
+                return (x, y), yaw, None, True
             rim, pose = self.rim_now(), odometry.pose
             up = self.raised.is_set()
             to = rim.place(-(self.stand if up else max(WAITS, self.stand)), rim.sidewards())

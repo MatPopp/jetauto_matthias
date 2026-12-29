@@ -116,7 +116,7 @@ class Driving(unittest.TestCase):
         """Ended with "object of type 'NoneType' has no len()"."""
         around = np.array([(x, y) for x in (-0.15, 0.15) for y in (-0.1, 0.0, 0.1)] + [(0.0, 0.15), (0.0, -0.15)])
         for off in (0.022, 0.028):
-            navigator = navigate.Navigator(face=0.0, near=0.02, looks=True, always=around)
+            navigator = navigate.Navigator(face=0.0, near=0.02, looks=True, known=around)
             for step in range(200):
                 command = navigator.step(DT, (0, 0, 0), (off, 0), np.zeros((0, 2)), 0.0, step * DT)
                 if command.done:

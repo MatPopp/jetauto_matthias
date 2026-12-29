@@ -257,3 +257,35 @@ Recorded situations as tests: `tests/test_sixth_run.py`. In `tools/tidy_sim.py`:
 | Pens, lighter | In the map from about 1 m away. No marks on reflections and wood grain |
 | Flat object | The gripper stops just above the floor and goes down in small steps |
 | Things before both boxes | It puts the first one aside and clears the way |
+
+### After the seventh run (2026-12-30)
+
+13 of 13 gripped and put in, but 50 s each. 26 stops, most of them just before an object, 72 s of turning that was not needed, a blue pen never gripped.
+
+- **Near enough is near enough.** 11 stops 2 - 5 cm before the end: what "stood in the way" was the thing to be gripped itself. If it cannot get nearer and
+  the thing lies within 6 cm of where it should, the robot has arrived. "Grip" drives the last bit if it is more than 3.5 cm.
+- **Another place around the thing.** 6 stops because the place was not free any more after the camera had seen the thing a bit elsewhere. Now the nearest
+  free place around it is taken, in steps of 10 degrees, up to 60. The distances to other things are as before.
+- **Sideways past something** with a corner of the robot in the way, instead of stopping (up to 8 cm/s).
+- **It turns the short way.** Before it drives backwards it turns until the lidar sees the way. It did not look which side is quicker with regard to
+  where it has to face at the end: before the container it turned 4.6 instead of 2 rad. Now the side with the least turning in all. The way at its side
+  (95 degrees, the lidar sees 110) is enough. On a way around something it does not turn back as long as the way still bends.
+- **What it stands beside is an obstacle, too.** What was within 2 cm of the body at the start did not count at all, else the robot could not
+  have got away. Now only the search for a way leaves it out, the body does not drive over it.
+- **The arm gets back from beside the robot.** From a tenth of all positions, turned far to the side and low, no way was found, every later drive
+  failed with "lift it first", and tidying up was over (simulation "blocked": 0 of 9 things put in, now 9). Now it is raised there first.
+- **In one go more often.** 7 of 12 times it was not tried, since something small lay beside the robot at the start. That does not matter if the way
+  leads away from it.
+- **The place before the box follows the lidar.** Three times it stood 4 - 9 cm too near and did not see the rim: the place was fixed in the odometry at the
+  start, and that is off. Now it moves with the mark of the box, which the lidar corrects.
+- **Pens are gripped by their color:** [grip_conditions.md](grip_conditions.md). Size and place of the boxes: [search_mode.md](search_mode.md).
+
+Recorded situations as tests: `tests/test_seventh_run.py`, `test_by_color.py`, `test_box_location.py`.
+
+| Check on the robot | Good |
+|---|---|
+| Arriving at an object | No stop just before it, no evading and starting again |
+| From the object to the box | It turns once, by the short way, never nearly a full circle |
+| Before the box | It puts in without stopping, in most cases |
+| Blue pen | It is gripped across, the gripper goes down in small steps |
+| Marks of the boxes | They keep their size, and lie on the boxes also after some minutes |
