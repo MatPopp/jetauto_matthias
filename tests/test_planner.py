@@ -5,9 +5,12 @@ import unittest
 
 import numpy as np
 
-from helpers import IMAGING
+from helpers import IMAGING, K
 from jetauto_panel.grip.plan import place_to_stand, plan_let_go_here, plan_put_into
 from jetauto_panel.grip.planner import Planner
+from jetauto_panel.navigation import into_closest as ic, tidy as td
+from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, AnnotationStore
+from test_into_closest import marker, room as map_of
 from test_put_into import container, held_object
 
 
@@ -47,6 +50,19 @@ class OwnProcess(unittest.TestCase):
         there = self.planner.call(plan_let_go_here, held, near, now)
         np.testing.assert_allclose(there.path, plan_let_go_here(held, near, now).path)
         self.assertTrue(there.free(there.path[1]))
+
+    def test_places_in_the_map(self):
+        store = AnnotationStore()
+        store.set_detections('search', [marker(1, OBJECT, 1.0, 0.0), marker(2, OBJECT, 0.5, 0.0), marker(3, CONTAINER, 2.0, 0.5, 0.3)])
+        thing, other, box = markers = list(store.markers.values())
+        room = ic.Room(map_of())
+        here = ic.place_to_stand(room, (0, 0, 0), thing, [other, box])
+        self.assertIsNotNone(here)
+        self.assertEqual(self.planner.call(ic.place_to_stand, room, (0, 0, 0), thing, [other, box]), here)
+        self.assertEqual(self.planner.call(ic.can_be_put_away, room, (0, 0, 0), thing, markers), '')
+        points, in_view = np.array([[1.0, 0.0], [1.2, 0.1]]), td.SeenFloor(K, (640, 400))
+        here = td.place_to_look(points, room, (0, 0, 0), markers, in_view)
+        self.assertEqual(self.planner.call(td.place_to_look, points, room, (0, 0, 0), markers, in_view), here)
 
     def test_it_is_another_process(self):
         self.assertNotEqual(self.planner.call(os.getpid), os.getpid())

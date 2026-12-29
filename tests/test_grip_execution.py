@@ -293,6 +293,29 @@ class Execution(unittest.TestCase):
         self.assertIsNone(w.held)
         self.assertGreater(self.arm.tip()[2], 25)
 
+    def test_the_fingers_touch_each_other(self):
+        """Recorded 33 times: they resist each other at 11 mm, which counted as held. The robot then drove off with nothing."""
+        w = self.make(grip=grip_at(190, 10, 29, 31), object_width=11)
+        w.lies_there = lambda plan: True
+        self.assertIn('touch each other', self.do(w, w.grip))
+        self.assertIsNone(w.held)
+        self.assertEqual(self.arm.pos[10], geo.GRIPPER_OPEN)
+        w = self.make(grip=grip_at(190, 10, 29, 26), object_width=17)              # this one really was held, often
+        self.assertIn('Holding', self.do(w, w.grip))
+
+    def test_slips_out_while_lifting(self):
+        w = self.make(grip=grip_at(190, 10, 29, 13), object_width=18)              # the pen: 18, then 10 mm
+        w.lies_there = lambda plan: True
+        up = w.go_up
+
+        def slips(plan, settle=True):
+            self.arm.object_width = 10
+            w.mover.move_gripper(w.mover.hold)
+            up(plan, settle)
+        w.go_up = slips
+        self.assertIn('still lies there', self.do(w, w.grip))
+        self.assertIsNone(w.held)
+
     def test_other_width_than_expected(self):
         # Measured on the robot: 31 mm instead of 23. Thinner than expected has to be noticed as well
         for real in (31, 12):

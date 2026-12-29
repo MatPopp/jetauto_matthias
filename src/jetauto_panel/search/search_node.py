@@ -46,12 +46,19 @@ SAME_TIME = 0.05             # s between color and depth image
 TOLD = 1.0                   # s, a shorter wait is not worth telling
 FASTEST, TURNING = 0.3, 0.35  # m/s, rad/s: faster than this, image and position do not fit well enough
 ARM_STILL, ARM_STEP = 0.5, 5  # s without the arm moving more than this many servo steps
+CLOSED = 250                 # servo 10 (200: open): it may hold something, then
+HELD_THINGS = 260.0          # mm: what is nearer to the camera belongs to that, as in grip/put_into.py
 MAX_AGE = 2.0                # s, an older transform does not count: its sender has ended
 NEWEST = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.BEST_EFFORT)
 
 
 def seconds(stamp):
     return stamp.sec + stamp.nanosec * 1e-9
+
+
+def without_held(depth, gripper):
+    """The depth image (mm) without what the gripper may hold. gripper: position of servo 10."""
+    return np.where(depth < HELD_THINGS, 0.0, depth) if gripper > CLOSED else depth
 
 
 class SearchNode(Node):
@@ -66,6 +73,7 @@ class SearchNode(Node):
         self.K, self.speed = None, (0.0, 0.0)
         self.recent = {'rgb': deque(maxlen=4), 'depth': deque(maxlen=4)}
         self.servos = deque(maxlen=60)       # (time.monotonic(), servos 1 - 5)
+        self.gripper = 0.0                   # servo 10
         self.waits_for, self.waiting_since = None, None         # told once
         self.tf = Buffer(cache_time=Duration(seconds=10.0))
         self.listener = TransformListener(self.tf, self, spin_thread=False)
@@ -93,6 +101,7 @@ class SearchNode(Node):
 
     def on_servos(self, msg):
         positions = {s.id: s.position for s in msg.servo_state}
+        self.gripper = float(positions.get(10, self.gripper))
         if all(i in positions for i in range(1, 6)):
             self.servos.append((time.monotonic(), np.array([float(positions[i]) for i in range(1, 6)])))
 
@@ -196,6 +205,7 @@ class SearchNode(Node):
         if rgb_msg.encoding == 'rgb8':
             rgb = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         depth = np.frombuffer(depth_msg.data, np.uint16).reshape(depth_msg.height, depth_msg.width).astype(float)
+        depth = without_held(depth, self.gripper)
         started = time.perf_counter()
         try:
             view = View(depth, self.K, pulses)

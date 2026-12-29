@@ -23,6 +23,7 @@ from jetauto_panel.drive.approach_driver import ApproachDriver
 from jetauto_panel.drive.keyboard_actions import KeyboardActions
 from jetauto_panel.drive.keyboard_mode import KeyboardMode
 from jetauto_panel.drive.page_alive import PageAlive, PageLine, alive_route
+from jetauto_panel.drive.drive_process import DriveProcess
 from jetauto_panel.drive.spot_driver import SpotDriver
 from jetauto_panel.grip.plan import arm_and_object
 from jetauto_panel.grip.planner import Planner
@@ -204,6 +205,12 @@ class RobotApp:
         self.click_target_widget.grip_object = grip_object
         # "Put down here": drive to the spot around obstacles and set the held object down there
         spot_driver = SpotDriver(self.drive_node, self.drive_widget, self.click_target_widget.follower, driver)
+        spot_driver.process = self.drive_process = DriveProcess().warm_up()
+
+        def arm_now():
+            pulses = self.click_target_widget.follower.pulses
+            return None if pulses is None else driver.arm_points(pulses)
+        spot_driver.arm_points = arm_now
         # "Grip" of something out of reach drives there first
         self.grip_widget.drive_closer = DriveCloser(self.grip_widget, spot_driver, self.click_target_widget.follower)
         put_here = PutHere(self.grip_widget, spot_driver, self.click_target_widget.follower, looker)
@@ -263,6 +270,7 @@ class RobotApp:
         self.into_closest = IntoClosest(self.annotations, self.map_source, self.nav_driver, self.grip_widget,
                                         self.click_target_widget, actions, self.mapping)
         self.into_closest.spot_driver = spot_driver
+        self.into_closest.planner, self.into_closest.put_into = self.planner, put_into
         # "Tidy area" (feature_definitions/tidy_area.md). It drives only while a page is open
         self.page_alive = PageAlive()
         self.tidy = Tidy(self.into_closest, self.annotations, start_search=self.search_for_tidying,
@@ -415,6 +423,7 @@ class RobotApp:
         self.end(self.depth_process)
         self.search.close()
         self.planner.close()
+        self.drive_process.close()
         self.state_node.close()
         self.arm_node.destroy_node()
         self.drive_node.destroy_node()

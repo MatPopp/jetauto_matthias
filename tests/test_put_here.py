@@ -83,6 +83,24 @@ class Navigate(unittest.TestCase):
             self.assertLess(math.dist(poses[-1][:2], place), 0.05, place)
             self.assertLess(abs(navigate.wrap(poses[-1][2] - yaw)), 0.12, place)
 
+    def test_turns_before_it_backs_up(self):
+        """It has hit a chair: the lidar sees nothing behind the robot."""
+        for place, yaw in (((-0.3, 0.0), 0.0), ((-0.9, 0.1), 0.2), ((-0.6, -0.4), 0.8)):
+            command, poses, _ = drive(place, face=yaw, looks=True)
+            self.assertTrue(command.ok, command.text)
+            self.assertLess(math.dist(poses[-1][:2], place), 0.05, place)
+            self.assertLess(abs(navigate.wrap(poses[-1][2] - yaw)), 0.15, place)
+            steps = np.diff(poses[:, :2], axis=0)
+            ways = np.arctan2(steps[:, 1], steps[:, 0]) - poses[:-1, 2]
+            blind = np.abs(np.arctan2(np.sin(ways), np.cos(ways))) > math.radians(110)
+            self.assertLess(np.hypot(*steps[blind].T).sum(), 0.13, place)
+
+    def test_backs_up_slowly_if_it_cannot_turn(self):
+        walls = np.vstack([box(-1.0, 1.0, 0.17, 0.2), box(-1.0, 1.0, -0.2, -0.17)])
+        command, poses, commands = drive((-0.4, 0.0), walls, face=0.0, looks=True)
+        self.assertTrue(command.ok, command.text)
+        self.assertGreater(min(c[0] for c in commands), -0.10)
+
     def test_past_a_place_without_stopping(self):
         for start in ((0.0, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, -0.4, 0.8)):
             command, poses, commands = drive((0.9, 0.0), pose=start, face=0.0, via=(0.5, 0.0))
@@ -222,7 +240,7 @@ class Sequence(unittest.TestCase):
         self.grip = Grip()
         self.log = []
         self.odometry = types.SimpleNamespace(pose=tracking.OdomPose(0.0, 0.0, 0.0), K=None,
-                                              aim_at=lambda target: self.log.append('aim'),
+                                              aim_at=lambda target, putting=True: self.log.append('aim'),
                                               stop=lambda: self.log.append('forget'))
         looker = types.SimpleNamespace(on_end=None, start=lambda inside_grip: self.log.append('look'),
                                        stop=lambda reason: self.log.append('look ends'))

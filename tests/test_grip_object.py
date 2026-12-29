@@ -235,7 +235,7 @@ class Chain(unittest.TestCase):
         self.assertIsNone(self.w.held)
 
     def test_does_not_move_for_a_few_cm(self):
-        for at in ((190, 10), (250, 10), (210, -30)):
+        for at in ((190, 10), (240, 10), (210, -20)):
             text, drives = self.beside(ok=True, at=at)
             self.assertEqual(drives, [], at)
             self.assertIn('Holding', text)

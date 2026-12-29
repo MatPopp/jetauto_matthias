@@ -14,7 +14,7 @@ from jetauto_panel.arm import geometry as geo
 from jetauto_panel.arm.mover import Refused
 from jetauto_panel.grip.container import NoRim, Rim
 from jetauto_panel.grip.plan import _held_object, plan_grip, plan_let_go_here, plan_put_into, reach_of_rim
-from jetauto_panel.grip.put_into import PutInto
+from jetauto_panel.grip.put_into import PutInto, TOO_FAR
 from jetauto_panel.tracking.click_target import DEPTH, Spot
 from jetauto_panel.tracking.object_tracker import OdomPose
 
@@ -116,6 +116,29 @@ class Plan(unittest.TestCase):
         self.assertIn('within reach of the arm', reach_of_rim(None, container(210, 65, 126, 130), IMAGING))
         self.assertIn('after driving there', reach_of_rim(held_object(), container(700, 65, 126, 130), IMAGING))
         self.assertIn('wherever', reach_of_rim(None, container(600, 300), IMAGING))
+
+
+class TooFar(unittest.TestCase):
+    def test_what_is_not_asked_is_never_within_reach(self):
+        for high in (20, 130, 240):
+            for distance in (TOO_FAR - 40, TOO_FAR):
+                rim = container(distance, high, opening=150, width=240)
+                for now in (IMAGING, np.array([500, 600, 120, 265, 330.0])):
+                    self.assertTrue(plan_put_into(held_object(), rim, now, with_way=False).problem, (high, distance))
+
+    def test_a_click_on_the_far_corner_of_a_near_container(self):
+        def asked(rim):
+            put = PutInto.__new__(PutInto)
+            put.rim_now = lambda: rim
+            return not put.surely_too_far(None)
+        # clicked 30 cm beside the middle of the front, which is 26 cm before the robot
+        corner = Rim(100, 100, (260.0, 300.0), 0.0, 150, 0.0,
+                     line=tuple((260.0, y, 100) for y in np.linspace(320, -320, 9)), ends=(20.0, 620.0))
+        self.assertGreater(corner.distance, TOO_FAR)
+        place = corner.place(0.0, corner.sidewards())
+        self.assertEqual(asked(corner), math.hypot(*place) <= TOO_FAR)
+        self.assertTrue(asked(corner), place)
+        self.assertFalse(asked(container(400, 100, opening=150, width=240)))
 
 
 class Simulation(unittest.TestCase):
@@ -263,7 +286,7 @@ class DriveThere(Simulation):
 
         class Odometry:                                          # K, pose, twist: as the ObjectFollower
             K, twist = K, None
-            aim_at = lambda self, target: test.log.append('aim')
+            aim_at = lambda self, target, putting=True: test.log.append('aim')
             stop = lambda self: None
             depth_age = lambda self: 0.0
             pulses = property(lambda self: np.array([test.arm.pos[i] for i in range(1, 6)]))
@@ -323,6 +346,7 @@ class DriveThere(Simulation):
         self.assertIsNone(self.grip.held)
         x = np.array([t[1] for t in self.track])
         self.assertAlmostEqual(x.max(), 930 - 200, delta=30)
+        self.assertNotIn('first plan', self.grip.mover.timing.stats)     # from far away it never works
         released = next(q for q, holding in self.poses if not holding)
         inside = geo.tip_position(released, 30)[0] + x.max() - 930                    # tips behind the front rim
         self.assertAlmostEqual(x[-1], x.max() - max(100, inside + 50), delta=25)      # backed off

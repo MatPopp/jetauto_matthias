@@ -114,7 +114,7 @@ class FakeArm:
             self.pos[10] = pulse
         if 1 in targets:
             sag = {1: 0, 2: -3, 3: -6, 4: 4, 5: 0}
-            new = {i: targets[i] + sag[i] for i in range(1, 6)}
+            new = {**self.pos, **{i: targets[i] + sag[i] for i in range(1, 6) if i in targets}}      # looking moves 1 - 4 only
             if self.blocked_below is None or \
                     geo.tip_position([new[i] for i in range(1, 6)], 20)[2] > self.blocked_below:
                 self.pos.update(new)

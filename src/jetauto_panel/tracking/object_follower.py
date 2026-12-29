@@ -57,6 +57,7 @@ class ObjectFollower:
         self.pulses = None                # servos 1 - 5
         self.image = None                 # newest image (numpy)
         self.tracker, self.target, self.source = None, None, ''
+        self.putting = True               # aim_at()
         self.lock = threading.Lock()
         self.busy = False
         self.lost_since = None
@@ -105,7 +106,10 @@ class ObjectFollower:
             self.busy = False
         if update is not None:
             self.last = update
-            self.listener(update)
+            try:
+                self.listener(update)
+            except Exception as e:                  # the same: it would end the whole panel
+                self.node.get_logger().error(f'Showing the object failed: {e!r}', throttle_duration_sec=5.0)
 
     # ------------------------------------------------------------------ control
 
@@ -121,9 +125,11 @@ class ObjectFollower:
             self.target = tracking.Target(point_base, self.pose) if point_base is not None else None
             self.source, self.lost_since = source, None
 
-    def aim_at(self, target):
-        """Keeps a place (tracking.Target) without following it in the image: shown where odometry says it is."""
+    def aim_at(self, target, putting=True):
+        """Keeps a place (tracking.Target) without following it in the image: shown where odometry says it is.
+        putting: something is put there, else it is only looked at."""
         with self.lock:
+            self.putting = putting
             self.tracker, self.target, self.lost_since = None, target, None
 
     def stop(self):

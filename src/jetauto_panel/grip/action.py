@@ -113,9 +113,11 @@ class PutAction(Action):
         if not grip.is_holding():
             raise Refused(f'Nothing to put down: {grip.empty_reason}')
         timed = grip.mover.timing.measure       # how long each part takes: in the timing line of the panel
-        with timed('first plan'):
-            plan = self.plan(target)
-        if plan.problem:
+        plan = None
+        if not self.surely_too_far(target):
+            with timed('first plan'):
+                plan = self.plan(target)
+        if plan is None or plan.problem:
             with timed('where to stand'):
                 self.before_drive(plan, target)
             self.approach(target)
@@ -126,6 +128,10 @@ class PutAction(Action):
             if plan.problem:
                 raise Refused(f'Arrived, but the arm cannot put it there: {plan.problem}')
         self.release(plan)
+
+    def surely_too_far(self, target):
+        """True: it drives without asking first whether the arm reaches it from here. before_drive() then gets no plan."""
+        return False
 
     def before_drive(self, plan, target):
         """Raises Refused if driving does not help."""

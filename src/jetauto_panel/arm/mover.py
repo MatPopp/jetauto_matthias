@@ -21,6 +21,14 @@ class MotionError(Exception):
     pass
 
 
+class Blocked(MotionError):
+    """On the way down to an object. The arm is up again, something else can be tried. closing_deg: how it was to be gripped."""
+
+    def __init__(self, text, closing_deg):
+        super().__init__(text)
+        self.closing_deg = closing_deg
+
+
 class Refused(Exception):
     """Nothing was moved."""
 

@@ -89,3 +89,11 @@ adds no duplicates. A thing taken away disappears when you look there again, a m
 
 - Things lower than about 1 cm are hard to see in the depth image. Step 1 shows whether another way finds them.
 - Later, as own plans: classification, searching an area without a driver, gripping from the map.
+
+### Marks of containers (2026-12-29)
+
+The mark was the hull of all views and could only grow: a wrong position of the robot, or another box that had stood there, stayed in it.
+Now each of its four edges is where most of the views have it that show this edge (near ones count more). A view that is cut off at the
+edge of the image counts for the edges it shows. After 3 views of an edge the mark of an earlier search does not count for it any more, and
+if the 5 newest views agree, older ones more than 8 cm beside are dropped: the container was moved. A box becomes a rectangle,
+a round container keeps its shape. Views from nearer than 33 cm, or cut off and with less than 40 % of its area, do not count. More than 10 cm larger: only if the next image shows it, too. Recorded views as a test: `tests/test_recorded_faults.py`, `Marks`. Of two marks that overlap by more than half, the one seen last stays. A container is at least 8 cm wide and 3.5 cm high.

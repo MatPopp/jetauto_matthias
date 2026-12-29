@@ -24,12 +24,18 @@ SEEN = 3                     # sightings until a thing is noted
 EMPTY = 5                    # times its place has to be seen empty in a row until it is forgotten
 OFF, OFF_PER_M = 0.06, 0.06  # m, the same thing may be seen this far away from its place, more at a distance
 CLEAR = {OBJECT: 1.3, CONTAINER: 1.8}        # m, from further away a missing thing says nothing
-NEAR, LOWEST = 0.25, 5.0     # m from the robot's middle; mm: what is lower there is a floor joint, a stain or held in the gripper
+LOWEST = 5.0                 # mm: what is lower is a floor joint, a stain, gloss (a hole in the depth image) or held in the gripper
+NEAR = 0.25                  # m from the robot's middle: there it does not even count as something
 HIDDEN = 60.0                # mm, something is this much in front of the place
 FLOOR = 15.0                 # mm above the floor: still floor
-SIDES = 8                    # directions from which a container is looked at, the best view of each counts
+SIDES = 8                    # directions from which a container is looked at,
+SAME_DIRECTION, VIEWS = 9, 60          # so many views are kept of each, and of all
+AGREE, MOVED = 5, 0.08       # the newest views count alone, m: against older ones that show an edge so far beside
+CLOSE = 0.33                 # m from its edge: from nearer the camera sees only a part of a container, over its rim
+PART = 0.4                   # share of the area of the mark: a view that is cut off and smaller shows only a part, too
+GROWS, ALIKE = 0.10, 0.06    # m a mark becomes larger at once: only if the next image shows it, too, and so large
+BOX = 0.85                   # share of the smallest rectangle around it that a rectangular container fills, a round one 0.79
 SAMPLES = 25
-KNOWN = 'known'              # in place of a direction: from an earlier search
 SHIFT, TURN = 0.25, math.radians(6)          # m, rad: the pose is corrected by this much at most
 FITS = 0.045                 # m, after the correction things are this near to their place
 
@@ -51,9 +57,34 @@ def to_base(points, pose):
 
 def overlap(a, b):
     """Common area of two convex outlines, as a share of the smaller one."""
-    a, b = np.asarray(a, np.float32), np.asarray(b, np.float32)
-    smaller = min(cv2.contourArea(a), cv2.contourArea(b))
-    return cv2.intersectConvexConvex(a, b)[0] / smaller if smaller > 1e-6 else 0.0
+    a, b = (cv2.convexHull(np.asarray(o, np.float32).reshape(-1, 2))[:, 0].astype(float) for o in (a, b))
+    smaller = min(area(a), area(b))
+    return area(common_part(a, b)) / smaller if smaller > 1e-6 else 0.0
+
+
+def area(outline):
+    x, y = np.asarray(outline, float).reshape(-1, 2).T
+    return abs(float(x @ np.roll(y, -1) - y @ np.roll(x, -1))) / 2
+
+
+def common_part(a, b):
+    """Of two convex outlines. cv2.intersectConvexConvex found none for 800 of the 1341 pairs in the recording of 2026-12-29."""
+    middle = b.mean(0)
+    for start, end in zip(b, np.roll(b, -1, axis=0)):
+        normal = np.array([start[1] - end[1], end[0] - start[0]])
+        if normal @ (middle - start) < 0:
+            normal = -normal
+        inside, kept = (a - start) @ normal, []
+        for i in range(len(a)):                              # what is on the inner side of this edge
+            j = (i + 1) % len(a)
+            if inside[i] >= 0:
+                kept.append(a[i])
+            if (inside[i] < 0) != (inside[j] < 0):
+                kept.append(a[i] + (a[j] - a[i]) * inside[i] / (inside[i] - inside[j]))
+        if len(kept) < 3:
+            return np.zeros((0, 2))
+        a = np.array(kept)
+    return a
 
 
 @dataclass
@@ -66,6 +97,15 @@ class Sighting:
     distance: float                      # m, from the robot
     side: float                          # rad, direction from the thing to the robot
     whole: bool                          # not cut off at the edge of the image
+    cut: tuple = ()                      # else where: 'left', 'right', 'far', 'near'
+    known: bool = False                  # not seen now, but from an earlier search
+    to_edge: float = math.inf            # m from the robot to the nearest point of its outline
+
+    def __post_init__(self):
+        (_, _), (a, b), turned = cv2.minAreaRect(np.asarray(self.outline, np.float32))
+        self.turned = math.radians(turned)                   # of its sides
+        self.box = len(self.outline) > 2 and cv2.contourArea(np.asarray(self.outline, np.float32)) > BOX * a * b
+        self.direction = int(round(self.side / (2 * math.pi / SIDES))) % SIDES
 
 
 @dataclass
@@ -78,48 +118,136 @@ class Entry:
     height: float
     seen: int = 0
     empty: int = 0
-    views: dict = field(default_factory=dict)          # direction -> best Sighting from there
+    views: list = field(default_factory=list)          # of a container: sightings from all directions, the newest last
     recent: list = field(default_factory=list)         # the last whole sightings
+    larger: tuple = None                               # size that one image alone has shown
+    last: int = 0                                      # number of the image in which it was seen last
 
     def add(self, s):
         self.seen += 1
         self.empty = 0
+        if self.kind == CONTAINER and self.views and self.shows_a_part(s):
+            return
+        if self.kind == CONTAINER and (s.whole or s.cut):
+            self.look_at_edges(s)
         if not s.whole:
             return
         self.recent = (self.recent + [s])[-15:]
-        direction = int(round(s.side / (2 * math.pi / SIDES))) % SIDES
-        old = self.views.get(direction)
-        if old is None or s.distance < 1.2 * old.distance:
-            self.views[direction] = s
-        if len(self.views) > 3:
-            self.views.pop(KNOWN, None)              # seen well enough again
+        self.height = float(np.median([r.height for r in self.recent]))
+        if self.kind == CONTAINER:
+            return
         # Near sightings are more exact
         weights = np.array([1 / max(0.3, r.distance) ** 2 for r in self.recent])
-        self.height = float(np.median([r.height for r in self.recent]))
         self.size = tuple(float(np.median([r.size[i] for r in self.recent])) for i in (0, 1))
         self.center = np.average([r.center for r in self.recent], axis=0, weights=weights)
-        if self.kind == CONTAINER:
-            # One view shows the front and a part of the inside: the outline grows with views from other sides
-            points = np.vstack([v.outline for v in self.views.values()])
-            self.outline = cv2.convexHull(points.astype(np.float32))[:, 0].astype(float)
-            corner = cv2.minAreaRect(self.outline.astype(np.float32))
-            self.center, self.size = np.array(corner[0], float), (max(corner[1]), min(corner[1]))
-        else:
-            best = min(self.recent, key=lambda r: r.distance)
-            self.outline = best.outline + (self.center - best.center)
+        best = min(self.recent, key=lambda r: r.distance)
+        self.outline = best.outline + (self.center - best.center)
 
     def absorb(self, other):
         """The other entry turned out to be the same thing."""
         self.seen += other.seen
         self.recent = (other.recent + self.recent)[-15:]
-        for direction, view in other.views.items():
-            if direction not in self.views or view.distance < self.views[direction].distance:
-                self.views[direction] = view
+        views = other.views
+        if self.views and views:                             # not those that show it elsewhere
+            axes = self.axes()
+            now, sure = edges(self.views, axes)
+            views = [v for v in views if not differs(v, now, sure, axes)]
+        self.views = (views + self.views)[-VIEWS:]
+
+    # ------- the outline of a container
+
+    def shows_a_part(self, s):
+        """Seen in use on 2026-12-29: while the robot stood at the rim, a strip of 46 x 12 cm became the mark of a box of 50 x 33."""
+        return s.to_edge < CLOSE or bool(s.cut) and area(s.outline) < PART * area(self.outline)
+
+    def look_at_edges(self, s):
+        """Every edge is where most of the views that show it have it. A view may be cut off at the edge of the image, and one from a
+        wrong position of the robot, or of where the container stood before, must not make it larger."""
+        before = self.views, self.outline, self.center, self.size
+        self.views = [*self.views, s]
+        newest = [v for v in self.views if not v.known][-AGREE:]
+        axes = self.axes()
+        if len(newest) == AGREE:                             # it was moved, or another one stands there now
+            now, seen = edges(newest, axes)
+            self.views = [v for v in self.views if any(v is n for n in newest) or not differs(v, now, seen, axes)]
+        same = [v for v in self.views if v.direction == s.direction]
+        if len(same) > SAME_DIRECTION:                       # the robot often stands still: the other directions must not get lost
+            worst = max(same[:-AGREE], key=lambda v: (v.distance, bool(v.cut)))
+            self.views = [v for v in self.views if v is not worst]
+        axes = self.axes()
+        (low, high), _ = edges(self.views, axes)
+        best = min(self.views, key=lambda v: (v.known, not v.box, 'left' in v.cut or 'right' in v.cut, v.distance))
+        if best.box:
+            outline = np.array([low, (high[0], low[1]), high, (low[0], high[1])])
+        else:
+            outline = best.outline @ axes.T
+            a, b = outline.min(0), outline.max(0)
+            outline = low + (outline - a) / np.maximum(1e-6, b - a) * (high - low)
+        self.outline, self.center = outline @ axes, (low + high) / 2 @ axes
+        self.size = tuple(sorted(map(float, high - low), reverse=True))
+        # Seen on 2026-12-29: 33 x 27 cm became 60 x 34, for four minutes
+        larger = self.seen > SEEN and max(np.subtract(self.size, before[3])) > GROWS
+        if larger and (self.larger is None or np.abs(np.subtract(self.size, self.larger)).max() > ALIKE):
+            self.larger, (self.views, self.outline, self.center, self.size) = self.size, before
+        else:
+            self.larger = None
+
+    def axes(self):
+        """Directions of the sides (rows), from the views that show it as a box."""
+        good = [v for v in self.views if v.box and not v.known] or [v for v in self.views if not v.known] or self.views
+        nearest = sorted(good, key=lambda v: v.distance)[:9]
+        around = sum(np.exp(4j * v.turned) / max(0.3, v.distance) ** 2 for v in nearest)           # the same every 90 deg
+        turned = float(np.angle(around)) / 4
+        return np.array([[math.cos(turned), math.sin(turned)], [-math.sin(turned), math.cos(turned)]])
+
+
+def shown(view, axes):
+    """((low, high) of both axes, which of these four edges it shows) of a sighting."""
+    along = view.outline @ axes.T
+    values = np.array([along.min(0), along.max(0)])
+    away = np.array([-math.cos(view.side), -math.sin(view.side)])
+    left = np.array([-away[1], away[0]])
+    ways = {'left': left, 'right': -left, 'far': away, 'near': -away}
+    ok = np.ones((2, 2), bool)
+    for name in view.cut:
+        if name == 'near' and view.box:                      # its front goes down out of the image, but the rim is seen
+            continue
+        ok &= np.array([-(axes @ ways[name]), axes @ ways[name]]) < 0.5
+    return values, ok
+
+
+def edges(views, axes):
+    """(low, high) along both axes, from several sightings, and which of these edges was seen."""
+    all_values, all_ok = zip(*(shown(v, axes) for v in views))
+    result, sure = np.zeros((2, 2)), np.any(all_ok, axis=0)
+    for i in (0, 1):
+        for j in (0, 1):
+            seen = [(values[i, j], 1 / max(0.3, v.distance) ** 2 * (1.0 if v.box else 0.3), v.known)
+                    for v, values, ok in zip(views, all_values, all_ok) if ok[i, j]]
+            if sum(not known for *_, known in seen) >= SEEN:
+                seen = [e for e in seen if not e[2]]         # seen well enough again
+            if seen:
+                result[i, j] = weighted_median([e[0] for e in seen], [e[1] for e in seen])
+            else:                                            # always cut off: at least so far
+                values = [v[i, j] for v in all_values]
+                result[i, j] = max(values) if i else min(values)
+    return result, sure
+
+
+def differs(view, now, seen, axes):
+    values, ok = shown(view, axes)
+    return bool((np.abs(values - now)[ok & seen] > MOVED).any())
+
+
+def weighted_median(values, weights):
+    order = np.argsort(values)
+    values, share = np.asarray(values, float)[order], np.cumsum(np.asarray(weights, float)[order])
+    return float((values[np.searchsorted(share, share[-1] * 0.5 - 1e-9)] + values[np.searchsorted(share, share[-1] * 0.5 + 1e-9)]) / 2)
 
 
 class Memory:
     def __init__(self):
-        self.entries, self.next_id = [], 1
+        self.entries, self.next_id, self.images = [], 1, 0
 
     def load(self, objects, next_id=1):
         """Goes on with what is known: objects as search_node.py sends them. New entries get ids from next_id on."""
@@ -128,18 +256,19 @@ class Memory:
             if junk(1000 * max(o['size']), 1000 * o['height']):       # from an older map
                 continue
             s = Sighting(o['kind'], np.array([o['x'], o['y']], float), np.array(o['outline'], float), tuple(o['size']),
-                         o['height'], 1.0, 0.0, True)
+                         o['height'], 1.0, 0.0, True, known=True)
             self.entries.append(Entry(int(o['id']), s.kind, s.center, s.outline, s.size, s.height, seen=SEEN,
-                                      views={KNOWN: s}, recent=[s] * SEEN))      # one bad view must not change it
+                                      views=[s], recent=[s] * SEEN))      # one bad view must not change it
 
     def clear(self):
         """A new map: the old positions mean nothing in it."""
         self.entries = []
 
     def noted(self):
-        return [e for e in self.entries if e.seen >= SEEN and e.recent]
+        return [e for e in self.entries if e.seen >= SEEN and e.recent and 1000 * e.height >= LOWEST]
 
     def update(self, finds, view, pose):
+        self.images += 1
         see = lambda: [s for s in (self._sighting(f, pose) for f in finds if f.kind) if s]
         sightings = see()
         better = self._corrected(sightings, pose)
@@ -150,13 +279,15 @@ class Memory:
         for i, entry in pairs.items():
             entry.add(sightings[i])
         for i, s in enumerate(sightings):
-            if i not in pairs and s.whole and not self._inside_container(s):
+            if i not in pairs and s.whole and 1000 * s.height >= LOWEST and not self._inside_container(s):
                 entry = Entry(self.next_id, s.kind, s.center, s.outline, s.size, s.height)
                 entry.add(s)
                 self.next_id += 1
                 self.entries.append(entry)
                 pairs[i] = entry
         matched = {id(e) for e in pairs.values()}
+        for entry in pairs.values():
+            entry.last = self.images
         something = np.zeros(view.depth.shape, bool)
         # The network also outlines the floor, a carpet or a whole room: that does not fill the place of a thing
         with np.errstate(invalid='ignore'):
@@ -182,8 +313,9 @@ class Memory:
             return None
         center, outline = to_map([find.center], pose)[0], to_map(find.outline, pose)
         side = math.atan2(pose[1] - center[1], pose[0] - center[0])
+        to_edge = -cv2.pointPolygonTest(outline.astype(np.float32).reshape(-1, 1, 2), (float(pose[0]), float(pose[1])), True)
         return Sighting(find.kind, center, outline, (find.size[0] / 1000, find.size[1] / 1000), find.height / 1000,
-                        find.distance / 1000, side, not find.cut_off)
+                        find.distance / 1000, side, not find.cut_off, find.extra.get('cut', ()), to_edge=to_edge)
 
     def _corrected(self, sightings, pose):
         """The pose for which most sightings fit the entries, None if there are too few to tell."""
@@ -278,7 +410,8 @@ class Memory:
         return bool(hidden.mean() < 0.1 and level.mean() > 0.8)
 
     def _join(self, matched):
-        """Two entries that have moved into each other are one, unless both were seen in this image."""
+        """Two entries that have moved into each other are one, unless both were seen in this image. Of two containers the one seen
+        last stays: on 2026-12-29 the right mark vanished twice into an old one beside it."""
         for a in list(self.entries):
             for b in list(self.entries):
                 if a.id >= b.id or a.kind != b.kind or a not in self.entries or b not in self.entries or \
@@ -286,5 +419,6 @@ class Memory:
                     continue
                 apart = float(np.hypot(*(a.center - b.center)))
                 if overlap(a.outline, b.outline) > 0.5 and (a.kind == CONTAINER or apart < OFF):
-                    a.absorb(b)
-                    self.entries = [e for e in self.entries if e is not b]
+                    stays, goes = (b, a) if a.kind == CONTAINER and b.last > a.last and b.seen >= SEEN else (a, b)
+                    stays.absorb(goes)
+                    self.entries = [e for e in self.entries if e is not goes]

@@ -19,15 +19,46 @@ from geometry_msgs.msg import Twist
 from std_srvs.srv import Trigger
 
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.arm.mover import GRIPPER, ArmMover, MotionError, Refused, Stopped
+from jetauto_panel.arm.mover import GRIPPER, ArmMover, Blocked, MotionError, Refused, Stopped
 from jetauto_panel.arm.profile import profile
-from jetauto_panel.grip.plan import plan_grip, safe_way
+from jetauto_panel.grip.plan import WRONG_WAY, plan_grip, safe_way
 from jetauto_panel.paths import GRIP_CONFIG
+from jetauto_panel.search.floor import NoFloor, View
 
 CONFIG_FILE = str(GRIP_CONFIG)
+HIGHER = 20.0            # mm above its top: what is seen higher hangs in the gripper and does not lie on the floor
+OFF_FLOOR = 6.0          # mm: what is so high above the floor is something, as in search/finder.py
+BACKGROUND_SHARE = 0.3   # of the image: a larger surface is not an object, as in grip/grip_object.py
+
+
+def still_there(before, after, index, pixels, mm_per_pixel, near=80.0, least=100.0):
+    """After the fingers have closed on object `index`: does it lie there now, or beside it? before, after: (label image: index + 1 per
+    pixel, search.floor.View) from the same pose of the arm. pixels: where it was in both. near: mm from its old place, least: mm2 of it
+    that are seen."""
+    moved = np.float32([[1, 0, pixels[1][0] - pixels[0][0]], [0, 1, pixels[1][1] - pixels[0][1]]])
+    grow = np.ones((25, 25), np.uint8)
+    (labels, view), size = before, before[0].shape[::-1]
+    with np.errstate(invalid='ignore'):
+        mine = cv2.dilate((labels == index + 1).astype(np.uint8), grow) > 0
+        high = np.nanpercentile(view.height[labels == index + 1], 95) + HIGHER
+        others = (_things(labels) & (labels != index + 1)) | (view.valid & (view.height > OFF_FLOOR) & ~mine)     # they lay there before
+        others = cv2.dilate(cv2.warpAffine(others.astype(np.uint8), moved, size), grow) > 0
+        labels, view = after
+        things = (_things(labels) | view.valid & (view.height > OFF_FLOOR)) & view.valid & (view.height < high) & ~others
+    things = cv2.morphologyEx(things.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    rows, columns = np.nonzero(things)
+    close = np.hypot(columns - pixels[1][0], rows - pixels[1][1]) * mm_per_pixel < near
+    return bool(np.count_nonzero(close) * mm_per_pixel ** 2 > least)
+
+
+def _things(labels):
+    large = np.nonzero(np.bincount(labels.ravel()) > BACKGROUND_SHARE * labels.size)[0]
+    return (labels > 0) & ~np.isin(labels, large)
 
 
 class GripWidget:
+    TOUCHING = 11.6        # mm: the fingers touch each other (at 10 - 11 mm), if a thing of at least
+    NOT_THIN = 10.0        # this width was expected. A thing makes them 5 - 7 mm wider than expected, some 10 mm less
     HELD = 10.0            # servo steps the gripper stays behind its command if something is between the fingers
     NUDGE = 2.0            # mm
 
@@ -51,6 +82,8 @@ class GripWidget:
         self.driven = False            # robot has driven since the image
         self.stop_hooks = []           # called before the arm is used or stopped here (e.g. to end "Look Here")
         self.drive_closer = None       # grip/drive_closer.py: what to do if an object is out of reach or badly placed
+        self.allowed = lambda plan: True     # which grips find_grips() may take
+        self.labels = None             # which object a pixel of the image belongs to: index + 1
         self.best_from_here = None     # the plan it came back with: not tried again
         self.on_stop = []              # called by STOP only
 
@@ -277,6 +310,7 @@ class GripWidget:
         self.scene = scene
         self.rgb = cv2.imread(os.path.join(scene['folder'], 'rgb.png'))
         self.fx = scene['fx']
+        self.labels = cv2.imread(os.path.join(scene['folder'], 'labels.png'), cv2.IMREAD_UNCHANGED)
         self.image_pulses = (before + after) / 2
         self.highest_z = None
         if scene['nearest_depth']:
@@ -290,7 +324,9 @@ class GripWidget:
             known = by_object.get(grip['object_index'])
             if known is None or known.problem:
                 plan = self.plan(grip)
-                if known is None or not plan.problem:
+                if not self.allowed(plan):
+                    plan.problem = WRONG_WAY
+                if known is None or not plan.problem or known.problem == WRONG_WAY:
                     by_object[grip['object_index']] = plan
         plans = list(by_object.values())
         plans.sort(key=lambda p: bool(p.problem))   # keeps the ranking
@@ -415,14 +451,14 @@ class GripWidget:
                 self.mover.move_path([grip], self.mover.NEAR)
             self.mover.settle(tolerance=self.LOW_OFF, correct=False)
         except MotionError as e:
-            self.mover.move(above, self.mover.NEAR)
-            raise MotionError(f'{e} on the way down, went back up')
+            self.back_up(e, plan)
 
         self.say('Closing ...')
         at, command = self.mover.close_gripper(plan.close_pulse, geo.opening_to_pulse(plan.grip['width']))
         opening, wanted = geo.pulse_to_opening(at), geo.pulse_to_opening(command)
         expected = f'{plan.grip["width"]:.0f} mm'
-        if command - at <= self.HELD:
+        resisted = command - at > self.HELD
+        if not resisted:
             reason = (f'the fingers closed without resistance to {opening:.0f} mm (servo at {at:.0f}, commanded '
                       f'{command:.0f}), the object should have stopped them at {expected}')
             if plan.grip['width'] < wanted + 2:
@@ -441,9 +477,54 @@ class GripWidget:
             self.let_go(f'the object slipped out while lifting: the fingers closed from {opening:.0f} mm '
                         f'to {after:.0f} mm, without resistance')
             self.say(f'Nothing in the gripper, {self.empty_reason}.')
+        elif self.touching(after, plan) and self.lies_there(plan):
+            self.let_go(f'the fingers closed and touch each other, at {after:.0f} mm, the object should have stopped them at {expected}. '
+                        'It still lies there')
+            self.mover.move_gripper(geo.GRIPPER_OPEN)
+            self.say(f'Nothing between the fingers: {self.empty_reason}.')
         else:
             self.say(f'Holding the object, the fingers are {after:.0f} mm apart (expected {expected}), '
                      f'gripped at {plan.closing_deg:.0f}°.')
+
+    def touching(self, opening, plan):
+        """Perhaps only the fingers resist each other (33 of 248 recorded grips), or a soft thing is between them: a plastic bag."""
+        return opening <= self.TOUCHING and plan.grip['width'] >= self.NOT_THIN
+
+    def lies_there(self, plan):
+        """Looks, with the fingers closed, if the object of the newest image is still on the floor. 2 - 3 s."""
+        try:
+            before, pulses = (self.labels, self.view()), self.image_pulses
+            self.go_imaging()
+            self.find_grips()
+            self.say('Looking if the object still lies there ...')
+            after, K = (self.labels, self.view()), self.K()
+        except (MotionError, NoFloor, OSError) as e:           # no image
+            self.node.get_logger().info(f'Grip: {e}')
+            return True
+        pixels = [geo.project(plan.top, at, K) for at in (pulses, self.image_pulses)]
+        if before[0] is None or after[0] is None or None in pixels:
+            return True
+        lies = still_there(before, after, plan.grip['object_index'], pixels, plan.grip['depth'] / self.fx)
+        self.node.get_logger().info(f'Grip: the fingers touch each other, the object {"still lies there" if lies else "is gone from the floor: held"}')
+        return lies
+
+    def view(self):
+        depth = cv2.imread(os.path.join(self.scene['folder'], 'depth.png'), cv2.IMREAD_UNCHANGED)
+        return View(depth.astype(float), self.K(), self.image_pulses)
+
+    def K(self):
+        with open(os.path.join(self.scene['folder'], 'camera_info.json')) as f:
+            return np.array(json.load(f)['k'], float).reshape(3, 3)
+
+    def back_up(self, problem, plan):
+        """It did not get down. Raises Blocked if it got up again."""
+        self.mover.move(plan.path[0], self.mover.NEAR)
+        behind = self.mover.behind(self.UP_AGAIN, 1.0)
+        if behind:
+            raise MotionError(f'{problem} on the way down, and the arm does not get up again: {behind}')
+        raise Blocked(f'{problem} on the way down, went back up', plan.closing_deg)
+
+    UP_AGAIN = 30.0        # servo steps: this near to where it was sent counts as up
 
     LOW_OFF = 8.0          # servo steps the arm may stay below its command when lowered (it carries the load)
 
@@ -459,13 +540,12 @@ class GripWidget:
 
     def go_down(self, plan):
         self.say('Going down ...')
-        above, grip = plan.path
+        grip = plan.path[1]
         try:
             self.mover.move(grip, self.mover.NEAR)
             self.mover.settle(tolerance=self.LOW_OFF, correct=False)
         except MotionError as e:
-            self.mover.move(above, self.mover.NEAR)
-            raise MotionError(f'{e} on the way down, went back up')
+            self.back_up(e, plan)
 
     def go_up(self, plan, settle=True):
         self.mover.move(plan.path[0], self.mover.NEAR)

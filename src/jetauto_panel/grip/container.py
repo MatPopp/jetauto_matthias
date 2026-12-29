@@ -96,6 +96,11 @@ class Rim:
         low = -math.inf if right is None else margin - right
         return (left - right) / 2 if low > high else min(max(0.0, low), high)
 
+    def beside(self, left):
+        """The same straight rim, the object goes in `left` mm further left than the click."""
+        a, b = self.ends
+        return replace(self, point=self.place(0.0, left), ends=(None if a is None else a - left, None if b is None else b + left))
+
     def touches(self, points, beside=10.0, above=10.0):
         """Is one of the points (n, 3; base_link) nearer to the container than this? Only what was seen is known.
 

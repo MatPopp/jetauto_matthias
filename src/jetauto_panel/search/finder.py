@@ -35,6 +35,7 @@ BELOW_FLOOR = -20.0      # lower is a wrong depth reading
 OBJECT_TOP = 120.0
 RIM = 25.0               # a lower rim is none
 NARROWEST, WIDEST = 80.0, 700.0
+LOWEST_BOX = 35.0        # a lower container is none: a patch of the floor 3 cm high was one. A real bowl of 21 x 20 cm: 38 - 47
 BESIDE_WALL = 20.0       # looking through the opening counts this far inside of the outline
 LID = 10.0               # within this height of the rim: a lid
 OPEN = 0.12              # share of the views that have to go through the plane of the rim
@@ -52,7 +53,7 @@ class Find:
     height: float
     distance: float
     openness: float | None = None        # share of the opening that is looked through, None = could not look inside
-    cut_off: bool = False                # touches the edge of the depth image
+    cut_off: bool = False                # touches the edge of the depth image, `cut` says which
     why: str = ''
     score: float = 1.0
     label: str = ''
@@ -221,7 +222,8 @@ def describe(mask, view, score=1.0, label='', expected=None, in_color=False, loo
     loose: the outline comes from an image network and is a little too large: what is behind the edge looks like an inside."""
     x0, y0, x1, y1 = view.frame
     rows, columns = np.flatnonzero(mask.any(1)), np.flatnonzero(mask.any(0))
-    cut_off = bool(columns[0] <= x0 + 2 or columns[-1] >= x1 - 2 or rows[0] <= y0 + 2 or rows[-1] >= y1 - 2)
+    cut = [name for name, touches in (('left', columns[0] <= x0 + 2), ('right', columns[-1] >= x1 - 2),
+                                      ('far', rows[0] <= y0 + 2), ('near', rows[-1] >= y1 - 2)) if touches]
     whole = mask
     window = slice(rows[0], rows[-1] + 1), slice(columns[0], columns[-1] + 1)
     mask, view = mask[window], view.window(*window)
@@ -233,7 +235,8 @@ def describe(mask, view, score=1.0, label='', expected=None, in_color=False, loo
     if flat:
         on_floor = view.seen_at_height(mask, 0.0)
         points = on_floor[np.isfinite(on_floor).all(1)]
-    find = Find(None, whole, (math.nan, math.nan), [], (0.0, 0.0), 0.0, math.inf, None, cut_off, '', score, label)
+    find = Find(None, whole, (math.nan, math.nan), [], (0.0, 0.0), 0.0, math.inf, None, bool(cut), '', score, label)
+    find.extra['cut'] = tuple(cut)
     if len(points) < 8:
         find.why = 'too few points'
         return find
@@ -267,7 +270,9 @@ def describe(mask, view, score=1.0, label='', expected=None, in_color=False, loo
             find.extra['rim'] = rim
         # The narrow side of something high is often just its front
         small = long < LONGEST and narrow < GRIPPABLE + BLUR * max(0, find.distance - 500) and find.height < OBJECT_TOP and (long < 130 or find.height < 60)
-        if find.openness is not None and find.openness > OPEN and long > NARROWEST and expected != OBJECT:
+        # Cut off at the edge of the image it may be wider than it looks
+        a_box = find.height >= LOWEST_BOX and long > NARROWEST and (narrow >= NARROWEST or find.cut_off)
+        if find.openness is not None and find.openness > OPEN and a_box and expected != OBJECT:
             find.kind = CONTAINER
         elif find.distance > 1000 and find.height < FAR_RAISED * find.distance and not in_color:
             find.why = 'too flat for this distance'

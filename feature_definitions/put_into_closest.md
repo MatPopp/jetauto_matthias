@@ -36,6 +36,37 @@ If the closest container cannot be reached, the next closest one is used, and th
 
 The line above the map says what it is doing and how it ended.
 
+## Quicker and smoother, in stages
+
+State: tried on the robot twice on 2026-12-29 (stage 4), what came out of the second run is only simulated yet (`tools/tidy_sim.py`). The panel starts with stage 1. For another one:
+`TIDY_STEPS=3` before the command that starts the panel. Each stage contains those before it. A stage becomes the default when it
+is accepted on the robot.
+
+| Stage | What is different |
+|---|---|
+| 1 | Only the planning: it runs in a process of its own. The movements are as described above |
+| 2 | Drives under 2.5 m with the robot's own driver instead of Nav2, up to 0.25 m/s and 0.9 rad/s, in any direction, turning on the way. It knows the objects, containers and walls of the map. If it finds no way or no room to turn, Nav2 goes on. Before a rectangular container the robot stands square to a side |
+| 3 | From the grip into the container without a stop, see below |
+| 4 | Backing off from the container goes over into the drive to the next object |
+
+**In one go (stage 3)**, only if the way to the place before the container is under 1 m, straight, and has 21 cm free all along:
+
+1. The robot sets off while the arm goes to where the camera sees the rim, and passes a place 47 to 54 cm before the edge.
+2. It measures the rim on the way. It counts if two images in a row agree, or in one image if the robot stands there already (3 cm, 1.5 cm in height, 4°) and it is at most 15 cm from its
+   place in the map. The direction of a
+   rectangular one has to be the one in the map (7°). Images taken while the arm still swings or the robot turns faster than 0.3 rad/s do not count, nor a rim less than 29 cm from the camera: the
+   filter that hides the held object (26 cm) would cut off its top, and it would seem up to 4 cm too low.
+3. The arm goes up. Only then the robot drives nearer than 33 cm, straight on along the planned line.
+4. The rim was not seen 1.5 s after it has arrived there: it looks standing still, as in stage 1. A second try after a failure is
+   always one with a stop.
+
+**Backing off (stage 4):** the arm does not move until the gripper is clear of the rim. If the robot cannot back off, the arm stays
+up there, nothing else is driven, and it says so.
+
+Backwards the lidar sees nothing. On ways back of more than 10 cm the robot first turns until the way is at most 80° to its side, and
+turns to its final direction in the last 10 cm. Exceptions: backing off from a container (10 to 20 cm, until the gripper is clear of the
+rim), and where there is no room to turn, there it creeps at 8 cm/s.
+
 ## Rules
 
 - It ends at the first thing that does not work, and with STOP, "Stop" beside the map, a touched joystick or keyboard driving.
@@ -61,3 +92,114 @@ The line above the map says what it is doing and how it ended.
 | The same with two others, more than 4 cm apart | It grips neither and says so |
 | STOP while driving, and while it carries the object | It stops, the object stays in the gripper |
 | Another toy between robot and object | It drives around it or stops with the reason |
+
+### For the stages, on the robot
+
+Same arrangement each time (4 objects, one container), somebody at STOP, a page open. Record with `logs/tidy_recording/record.py`.
+
+| Stage | Check | Good |
+|---|---|---|
+| 1 | Pauses after gripping, before the container and after putting in | Under 1 s each, no lag of the page |
+| 1 | Put an object down in the area by hand while it waits | The hand is away before the robot sets off (1.5 s) |
+| 2 | Short drives at 0.25 m/s and 0.9 rad/s | Stops without jerk, at most 4 cm and 5° off; the object is under the camera |
+| 2 | An object 15 to 20 cm beside the way, one next to the object it grips | Neither is touched, also when it turns |
+| 2 | Way back of about 80 cm | It turns and drives sideways, 5 to 7 s |
+| 2 | Held object at that speed | Does not slip |
+| 2 | STOP, joystick, page closed: each while driving and while it turns | Stands within a second (page: 3 s) |
+| 3 | The lines "Put into, rim on the way" in the log, against the line of the map | Height 20 to 30 mm above the map's, direction within 7° |
+| 3 | How often "the rim was not seen on the way" | At most 1 of 4 |
+| 3 | Arm and object over the rim, high and low container | At least 1 cm of air, no contact when it drives up |
+| 3 | Round container, and an object close beside the way to the container | In, or the way with a stop. Nothing pushed |
+| 3 | STOP and joystick before the rim is measured, and while it drives up | It ends, the object stays held |
+| 4 | Setting off from the container | The arm does not move sideways or down before the gripper is out over the rim |
+| 4 | Something 10 cm behind the robot when it wants to back off | It stays, the arm stays up, it says why |
+| 4 | Search while an object is held | No new entry where the gripper is |
+| all | 10 objects, one behind another, one just before the container | Not worse than before |
+
+### After the first run on the robot (2026-12-29)
+
+Recorded: overshooting, jerks, a container that was "not seen", a cube pushed away, and a container approached from its far side.
+
+- **The robot's own driver has a process of its own** (`drive/drive_process.py`). In the panel it sent 4 to 6 speeds a second instead of 20.
+  It stops the wheels if it hears nothing from the panel for 0.5 s, and at once when the panel is gone.
+- **A short drive keeps the place in odometry it had when it set off.** The place in the map jumps by up to 10 cm while driving.
+- **What is lower than 5 mm is not noted.** Gloss on the floor got into the map as things 0 mm high and blocked the way.
+- **The rim may be 25 cm beside its place in the map** (was 15) and 5 cm lower to 9 cm higher, unless another container is nearer to it.
+- **Before Nav2 drives, the robot moves away from what lies beside it**, so that Nav2 knows about all things.
+- **Own driver:** if a way is too tight for the body it looks for a wider one at once, and gives up after 1 s (3 s without getting nearer).
+
+The recorded situations are tests: `tests/test_recorded_faults.py`. `tools/tidy_sim.py` has the faults, too (`--slow`, `--ghosts`).
+
+### After the second run (2026-12-29)
+
+6 of 8 put in, two times with an empty gripper. Nothing moved 37 % of the time (48 % before).
+
+- **The camera stays on the object while the robot drives there**, as with "Grip Object", and corrects the place it drives to (8 cm at
+  most). If the object is then still more than 3.5 cm beside the best place to grip, the robot moves over it before the grip image.
+- **Fingers that touch each other hold nothing.** They stop at 11 mm and resist, that counted as held: 33 of 248 recorded grips. The robot
+  opens the gripper and tries once more. Narrower than expected alone says nothing: a thing of 17 mm is often expected to have 27.
+- **Seen from the rim, a container shows only a part.** Views from nearer than 33 cm, and cut off ones with less than 40 % of its area, do not
+  change its mark. A strip of 46 x 12 cm had replaced a box of 50 x 33 cm.
+- **The robot turns before it backs up** (it hit a chair). Nav2 does not follow that rule: it drives only if the own driver finds no way,
+  and then arrives forwards and turns there.
+- **No long detours:** if the way of Nav2 becomes 1.5 m longer on the way, the drive ends, and another container is tried.
+
+Limits: the lidar sees what is 11 cm above the floor, so the legs of a chair, but not a low seat.
+
+| Check on the robot | Good |
+|---|---|
+| Drive to an object | The camera points at it all the way, one grip image is enough |
+| Take the object away while the gripper goes down | "touch each other", it opens, looks once more, does not drive to the container |
+| Way back past the chair | It turns first |
+| Marks in the map after putting in | The size of the container stays |
+
+### After the third run (2026-12-29)
+
+11 of 11 put in, 25 - 30 s each if nothing went wrong, 42 s on average.
+
+- **A box is approached square to one of its sides**, at a place along that side where nothing lies in the way: first with 21 cm around the
+  robot's middle, else with 18. The tall container had been the nearest one six times and was used once: the robot stood at an angle to it,
+  and "Put into" then wanted to drive over the things before it. Without such a place the other containers come first.
+- **The arm aims at once for where the robot will stand.** It had aimed from where the robot set off, and swung out by up to 85 degrees.
+  (Changed after the fourth run: the camera looked down at first.)
+- **Small things are let go with the fingers side by side**, so that they do not stay lying on the lower finger. Small: up to 10 cm long in
+  the map (`PutIntoConfig.small`). Longer ones stay parallel to the rim, they could get caught on it.
+- **The robot turns the short way round**, and stands while it turns if its way bends to where the lidar does not see.
+- **Backing off ends where the gripper is clear of the rim.** The robot brakes before that, not after it.
+- **A container becomes more than 10 cm larger in the map only if two images in a row show it.**
+
+| Check on the robot | Good |
+|---|---|
+| Things lie before the tall container | It drives to a free part of it, or at once to the other one |
+| Drive to an object beside or behind the robot | The arm does not swing to the side first |
+| Small thing over a tall container | The gripper turns, the thing falls at once |
+
+### After the fourth run (2026-12-29)
+
+12 put in, the first one finished by hand. It waited twice before a container that stood there (43 and 62 s), and ended once.
+
+- **Two marks of one container become one, the one seen last.** The common area of two marks was calculated wrongly (none for 800 of 1341
+  pairs), and the older mark stayed: so the right one vanished while the robot stood before the box. If a mark gets another number on the
+  way, the robot goes on with that. If it vanishes, the robot still looks there, and puts it in if it sees the rim.
+- **Long things are gripped across only:** longer than 5.7 cm and 1.3 times as long as wide in the map, at least 45 degrees from the long
+  side. A mouse gripped lengthwise had blocked servo 3.
+- **A servo that is blocked on the way down:** up again, a new image, and a grip in another direction (30 degrees or more).
+- **Fingers that touch each other may hold a plastic bag.** They stay closed, the arm lifts, and the camera looks if the thing still lies on
+  the floor (what sticks out there that did not before, within 8 cm). Only then it lets go.
+- **The arm is lowered beside a container only when its way is clear of all of them**, with 4 cm to the side and 4.5 cm above the mark,
+  also for where the robot turns and drives in the next moment. Checked against the map, so only as good as the marks.
+- **The camera follows the object from the first moment**, up to 105 degrees to the side, while the robot turns.
+- **The robot always brakes before the end of backing off,** and turns before it backs up on the way to a container, too. It looks at the
+  container for the last 40 cm, else it could not measure the rim.
+- **No container:** narrower than 8 cm, or lower than 3.5 cm. (4.5 cm was planned, but a real bowl measures 3.8 - 4.7 cm.)
+
+How it goes on when something fails: `tidy_area.md`. Recorded situations as tests: `tests/test_fourth_run.py`. Provoked in
+`tools/tidy_sim.py`: `--fault block`, `block-always`, `box`, `box-id`, `box-gone`.
+
+| Check on the robot | Good |
+|---|---|
+| Drive to an object beside or behind the robot | The camera turns to it at once and stays on it, no swinging past |
+| Mouse, pen | Gripped across |
+| Plastic bag | Lifted, a short look, then it drives to the container with it |
+| After a put-in | The gripper stays high until it is beside the box. Backs off about 12 cm, not 25 |
+| Way to a container behind the robot | It turns first |

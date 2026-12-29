@@ -173,6 +173,39 @@ class Drive(unittest.TestCase):
         self.assertAlmostEqual(entry.size[0], 0.30, delta=0.04)
         self.assertAlmostEqual(entry.size[1], 0.25, delta=0.04)
 
+    def test_a_container_that_was_moved_does_not_grow(self):
+        memory = look(Memory(), walls(900, 1150, -150, 150, 150), times=9)
+        look(memory, walls(1000, 1250, -50, 250, 150), times=7)                     # 10 cm back and 10 cm to the left
+        entry, = memory.noted()
+        self.assertLess(math.dist(entry.center, (1.125, 0.10)), 0.03)
+        self.assertAlmostEqual(entry.size[0], 0.30, delta=0.04)
+        self.assertAlmostEqual(entry.size[1], 0.25, delta=0.04)
+
+    def test_a_round_container_stays_round(self):
+        around = np.linspace(0, 2 * math.pi, 24, endpoint=False)
+        entry = None
+        rng = np.random.default_rng(1)
+        for i in range(20):
+            at = np.array([1.0, 0.2]) + rng.normal(0, 0.015, 2)
+            s = Sighting(CONTAINER, at, at + 0.12 * np.stack([np.cos(around), np.sin(around)], 1), (0.24, 0.24), 0.1, 0.8, 0.3 * i, True)
+            entry = entry or Entry(1, CONTAINER, s.center, s.outline, s.size, s.height)
+            entry.add(s)
+        area = cv2.contourArea(entry.outline.astype(np.float32))
+        self.assertAlmostEqual(area, math.pi * 0.12 ** 2, delta=0.004)
+        self.assertLess(math.dist(entry.center, (1.0, 0.2)), 0.015)
+
+    def test_views_that_are_cut_off_say_only_what_they_show(self):
+        def seen(x0, x1, cut):
+            outline = np.array([(x0, -0.1), (x1, -0.1), (x1, 0.1), (x0, 0.1)])
+            return Sighting(CONTAINER, outline.mean(0), outline, (x1 - x0, 0.2), 0.1, 0.7, -math.pi / 2, not cut, cut)
+        entry = Entry(1, CONTAINER, np.zeros(2), seen(0, 1, ()).outline, (0.5, 0.2), 0.1)
+        for _ in range(4):
+            entry.add(seen(0.0, 0.3, ('right',)))           # it looks along +y: +x is on the right
+        for _ in range(4):
+            entry.add(seen(0.2, 0.5, ('left',)))
+        self.assertAlmostEqual(entry.size[0], 0.5, delta=0.01)
+        self.assertAlmostEqual(entry.center[0], 0.25, delta=0.01)
+
     def test_a_new_map(self):
         memory = look(Memory(), [A], times=4)
         memory.clear()

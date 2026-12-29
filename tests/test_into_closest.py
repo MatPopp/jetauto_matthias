@@ -314,7 +314,7 @@ class World:
             time.sleep(0.01)
         if self.result.get(menu.GRIP):
             raise Refused(self.result[menu.GRIP])
-        self.grip.held = object()
+        self.grip.held = types.SimpleNamespace(grip={})
 
     def set_down(self, plan):
         self.log.append(menu.PUT_NOW)
@@ -497,6 +497,30 @@ class Chain(unittest.TestCase):
             self.assertIn('leads over the object', world.go())
         self.assertFalse(world.nav.running)
 
+    def test_no_long_detour(self):
+        """Recorded: Nav2 took a gap for closed and drove off around everything, 7 instead of 1.7 m."""
+        world = World()
+        world.action.steps, world.nav.slow = 2, 1.5
+        world.action.drive_short = lambda *a: False                # its own driver finds no way
+        move = world.nav.move
+
+        def later(pose, arm=None):
+            move(pose, arm)
+            threading.Timer(0.6, lambda: setattr(world.nav, 'route', [(0, 0), (0, -2.5), (3, -2.5), (pose.x, pose.y)])).start()
+        world.nav.move = later
+        with mock.patch.object(ic, 'GRACE', 0.2):
+            self.assertIn('m longer', world.go())
+        self.assertFalse(world.nav.running)
+
+    def test_nav2_does_not_arrive_backwards(self):
+        world, poses, turns = World(), [], []
+        world.action.steps, world.on_drive = 2, lambda pose: poses.append(pose.yaw) or True
+        world.action.drive_short = lambda name, place, *a: bool(poses) and turns.append(place)
+        world.action.launch(lambda: world.action.drive('there', (-1.5, 0.0, 0.0), IMAGING, []))
+        world.action.thread.join(10)
+        self.assertAlmostEqual(abs(poses[0]), math.pi, delta=0.05)               # forwards, there it turns
+        self.assertAlmostEqual(turns[0][2], 0.0)
+
     def test_shows_nav2_the_low_things(self):
         world = World()
         world.store.add_marker(OBJECT, 0.6, 0.6)
@@ -523,15 +547,18 @@ class Chain(unittest.TestCase):
 
     def test_looks_up_if_the_rim_is_higher_than_the_map_says(self):
         """17 cm in the map, but 23 cm: the rim was above the picture (data/rim_not_seen_scene)."""
-        def noted_too_low():
+        def noted_too_low(high=280):
             world = World()
-            world.high = 230
+            world.high = high
             world.store.set_detections('search', [marker(1, OBJECT, 1.5, 0.0), marker(2, CONTAINER, 2.5, 1.0, 0.30, 0.17)])
             world.thing, world.box = world.store.markers.values()
             return world
         world = noted_too_low()
         self.assertEqual(world.go(), 'done.')
-        self.assertEqual(world.travelled, 1)                    # one look higher was enough
+        self.assertGreaterEqual(world.travelled, 1)             # it had to look higher
+        world = noted_too_low(230)
+        self.assertEqual(world.go(), 'done.')
+        self.assertEqual(world.travelled, 0)                    # 6 cm higher is accepted if the rim is in the picture
         with mock.patch.object(ic, 'HIGHER', (0.0,)):
             self.assertIn('is not seen', noted_too_low().go())
 
@@ -622,7 +649,7 @@ class Chain(unittest.TestCase):
         world = World()
         with self.assertRaises(Refused):
             world.action.set_down(1.0, -1.0)                    # nothing is held
-        world.grip.held = object()
+        world.grip.held = types.SimpleNamespace(grip={}, closing_deg=0.0)
         world.grip.config['correction_mm'] = (0, 0, 0)
         with mock.patch.object(ic, 'plan_place', lambda held, xy, *a, **k: Plan(xy)):
             world.action.set_down(1.0, -1.0)
@@ -659,7 +686,7 @@ class Chain(unittest.TestCase):
 
     def test_refused(self):
         def full(world):
-            world.grip.held = object()
+            world.grip.held = types.SimpleNamespace(grip={})
 
         def no_box(world):
             world.store.delete_marker(world.box.id)
@@ -701,7 +728,7 @@ class DeepContainer(unittest.TestCase):
                                                  outline=[[x + dx, y + dy] for x, y in outline])])
             action = ic.IntoClosest(
                 store, None, types.SimpleNamespace(place=lambda: (pose['x'], pose['y'], pose['yaw'])),
-                types.SimpleNamespace(held=object(), mover=types.SimpleNamespace(read=lambda: pulses)),
+                types.SimpleNamespace(held=types.SimpleNamespace(grip={}), mover=types.SimpleNamespace(read=lambda: pulses)),
                 types.SimpleNamespace(K=K_scene, camera=types.SimpleNamespace(image_width=640, image_height=400),
                                       measure=measure), None, None)
             rim = measure(*action.container_in(depth.astype(float), next(iter(store.markers.values()))), True)[0].rim

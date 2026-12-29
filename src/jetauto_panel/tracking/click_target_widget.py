@@ -241,13 +241,15 @@ class ClickTargetWidget:
         marked = self.rim_for
         if marked and (update.pixel is None or np.hypot(update.pixel[0] - marked[0], update.pixel[1] - marked[1]) > self.RIM_SHOWN):
             self.mark_rim(None)                         # the robot moves, the mark does not
-        if update.text == BY_ODOMETRY:              # a PutAction drives there
+        if update.text == BY_ODOMETRY:              # a PutAction drives there, or "Put into closest container" to an object
             name, action = self.putting
-            self.status.object = f'{name}: {action.last_text}'
+            if self.follower.putting and action is not None:
+                self.status.object = f'{name}: {action.last_text}'
             if update.pixel is None:
                 self.clear_crosshair()
             else:
-                self.set_crosshair(update.pixel[0], update.pixel[1], COLORS[click_target.FLOOR], 'put here')
+                self.set_crosshair(update.pixel[0], update.pixel[1], COLORS[click_target.FLOOR],
+                                   'put here' if self.follower.putting else '')
             return
         self.status.object = 'following: ' + update.text + (f' | arm {self.looker.text}' if self.looking() and self.looker.text else '') + (f' | {self.driver.text}' if self.driver is not None and self.driver.running and self.driver.text else '')
         if update.pixel is None:

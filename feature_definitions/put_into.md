@@ -74,6 +74,7 @@ from gripping: height of the tips above the floor) + 4.5 cm (at least 2 cm). If 
 
 The object is turned so that its long side is parallel to the rim (the fingers close forward / back). It then stays
 level when the gripper tilts, instead of one end swinging down onto the rim.
+Only what is known to be at most 10 cm long (from the map, "Tidy area") is let go with the fingers side by side.
 
 Sideways the object goes in at the click, at least 6 cm away from an end of the rim that was seen, or in the middle of a
 narrow container.
@@ -104,6 +105,8 @@ direction (Mecanum), as "Grip Object" does. The arm rises as soon as the robot s
 nearer than 70 cm when clicked) and the robot is at least 33 cm before the rim, otherwise when it passes that place.
 
 The panel's timing line shows how long each part took.
+
+If the rim is more than 38 cm from the robot's middle, it does not ask first whether the arm reaches it from here: it never does.
 
 The planning calculations (where to stand, the way over the rim, whether a click is within reach) run in a process of
 their own (`grip/planner.py`), so that they have a processor core to themselves. In the panel's process they share one

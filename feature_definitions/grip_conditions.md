@@ -74,7 +74,8 @@ The rating only orders the candidates and colours them. Every grip is tried, als
 
 - wider than the gripper opens: planned with the completely open gripper
 - flatter than the fingers can get beside it: the fingertips go as deep as the floor allows (3 mm above it)
-- a grip that fails is noticed by the fingers closing without resistance
+- a grip that fails is noticed by the fingers closing without resistance, or until they touch each other (11 mm or less although
+  10 mm or more were expected) and the camera still sees the object on the floor. Else it is something soft, and held
 
 A surface that fills more than 30 % of the image (floor, table) is not chosen by "Grip Object".
 

@@ -74,6 +74,8 @@ class ArmLooker:
         self.q5 = 500.0
         self.goal_velocity = np.zeros(4)                        # steps per second, how fast the aim changes now
         self.settled = False                                    # the commands have reached the aim and do not change any more
+        self.widest = None                                      # rad: farther aside it does not turn, it waits there for the object
+        self.side = 0.0                                         # on which side: 1 left, -1 right
         self.beyond = 0.0                                       # mm: aim this far behind the object (seen from the robot)
 
     @property
@@ -89,7 +91,7 @@ class ArmLooker:
         if self.follower.target is None:
             raise RuntimeError('the position of the object is not known')
         self.stop_event.clear()
-        self.settled = False
+        self.settled, self.side = False, 0.0
         self.end_reason = ''
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -159,6 +161,7 @@ class ArmLooker:
         if self.beyond:
             reach = max(1e-6, float(np.hypot(point[0], point[1])))
             point[:2] += point[:2] / reach * self.beyond
+        point, waits = self.in_reach(point)
         q, error = geo.look_at(point, K, self.reference, start=current)
         distance = float(np.hypot(point[0], point[1]))
         self.goal_velocity = np.zeros(4)
@@ -170,8 +173,20 @@ class ArmLooker:
             self.say(f'cannot aim at the object ({distance / 10:.0f} cm away): the arm would touch {reason[8:]}')
             return goal
         self.say(f'looks at the object, {distance / 10:.0f} cm away')
-        self.goal_velocity = self.aim_velocity(point, q, K)
+        if not waits:
+            self.goal_velocity = self.aim_velocity(point, q, K)
         return q
+
+    def in_reach(self, point):
+        """(point, False), or if that is farther aside than `widest`: (as far aside as that, True). Behind the robot it stays on its side."""
+        aside = math.atan2(point[1], point[0])
+        if self.widest is None or abs(aside) <= self.widest:
+            self.side = math.copysign(1.0, aside)
+            return point, False
+        if not self.side or abs(aside) < math.pi - 0.5:
+            self.side = math.copysign(1.0, aside)
+        reach = float(np.hypot(point[0], point[1]))
+        return np.array([reach * math.cos(self.widest), self.side * reach * math.sin(self.widest), point[2]]), True
 
     def aim_velocity(self, point, q, K):
         """How fast the servos have to move to keep the point centred while the robot drives and turns (from odometry)."""

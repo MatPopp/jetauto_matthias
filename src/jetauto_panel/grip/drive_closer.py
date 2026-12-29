@@ -18,7 +18,7 @@ from jetauto_panel.grip.action import Action
 from jetauto_panel.grip.grip_object import object_at
 from jetauto_panel.tracking import object_tracker as tracking
 
-BESIDE = 50.0            # mm from the best place to grip: farther beside it gripping is unreliable
+BESIDE = 35.0            # mm from the best place to grip: farther beside it gripping is unreliable (missed at 46)
 TOO_NEAR = 0.02          # m nearer than the imaging spot: back off first
 
 

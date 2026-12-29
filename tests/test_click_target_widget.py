@@ -11,7 +11,7 @@ import numpy as np
 
 from helpers import H, IMAGING, K, W, pixel_of, render_depth, render_solids
 from jetauto_panel.arm import geometry as geo
-from jetauto_panel.tracking import click_target
+from jetauto_panel.tracking import click_target, object_tracker as tracking
 
 try:
     from jetauto_panel.tracking import click_target_widget as ctw
@@ -263,6 +263,27 @@ class FollowDisplay(unittest.TestCase):
         self.w.on_follow(self.Update('seen', (100.0, 50.0), 0.9, 'depth', 'seen'))
         self.w.on_follow(self.Update('lost', None, 0.0, 'depth', 'lost for 1 s, out of the image'))
         self.assertIsNone(self.w.camera.crosshair_position)
+
+    def aims(self, **how):
+        follower = self.w.follower
+        follower.K, follower.pulses = K, np.array(IMAGING, float)
+        follower.pose = tracking.OdomPose(0.0, 0.0, 0.0)
+        follower.aim_at(tracking.Target((220.0, 0.0, geo.FLOOR_Z), follower.pose), **how)
+        follower.on_image(types.SimpleNamespace(encoding='bgr8', data=np.zeros((400, 640, 3), np.uint8).tobytes(), height=400, width=640,
+                                                header=types.SimpleNamespace(stamp=types.SimpleNamespace(sec=1, nanosec=0))))
+
+    def test_looks_at_a_place_without_any_click_before(self):
+        """This ended the panel on the robot: "Put into closest container" lets the camera look at the object."""
+        for how in (dict(putting=False), dict()):
+            self.aims(**how)
+            self.assertIsNotNone(self.w.camera.crosshair_position)
+            self.assertEqual(json.loads(self.w.camera.crosshair)['label'], 'put here' if not how else '')
+
+    def test_an_error_while_showing_it_does_not_end_the_camera_callback(self):
+        self.w.follower.node.get_logger = lambda: types.SimpleNamespace(error=lambda text, **k: self.w.follower.node.logged.append(text))
+        self.w.follower.listener = lambda update: 1 / 0
+        self.aims()
+        self.assertIn('ZeroDivisionError', self.w.follower.node.logged[-1])
 
     def test_cannot_follow_without_a_camera_image_says_why(self):
         spot = click_target.locate(320, 200, None, K, IMAGING)

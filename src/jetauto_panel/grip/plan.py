@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from jetauto_panel.arm import geometry as geo
+WRONG_WAY = 'it can only be gripped lengthwise'      # GripPlan.problem if none of its grips is allowed (grip/grip_widget.py)
 
 
 @dataclass
@@ -141,6 +142,7 @@ class PutIntoConfig:
     tilts: tuple = tuple(range(0, 80, 5))
     # (object and gripper above the rim while they pass it, away from it, from the bottom and from the walls on the way
     # down). The next one only if the arm does not reach that high or deep
+    small: float = 100.0           # mm long: up to there the fingers are side by side when they open, see _plan_put_into()
     clearances: tuple = ((45.0, 15.0), (30.0, 12.0), (20.0, 10.0))
     step: float = 10.0             # raster of places and heights that are tried
     least_inside: float = 30.0     # tips at least this far behind the front rim
@@ -178,22 +180,27 @@ def plan_put_into(held, rim, now, correction=(0, 0, 0), config=None, with_way=Tr
 
     now: servos 1 - 5. plan.path: [above the opening, release], plan.way: from now to above the opening. The fingers
     close at right angles to the rim, so the long side of the object is parallel to it and stays level when tilted.
+    With the arm tilted one finger is above the other then, and a plastic bag stays lying on the lower one (2026-12-29). What is
+    known to be small (held.grip['length'], mm) is turned: the fingers are side by side, it falls between them.
     plan.problem says why it cannot be done from where the robot stands. with_way=False: only if the arm reaches it.
     """
     cfg = config or PutIntoConfig()
+    small = (held.grip.get('length') or math.inf) <= cfg.small
     for clearance in cfg.clearances:
-        plan = _plan_put_into(held, rim, now, correction, cfg, with_way, *clearance)
-        if not plan.problem:
-            break
+        for level in (True, False) if small else (False,):
+            plan = _plan_put_into(held, rim, now, correction, cfg, with_way, *clearance, level)
+            if not plan.problem:
+                return plan
     return plan
 
 
-def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear):
+def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear, level=False):
+    """level: the fingers close along the rim, so they are side by side however the arm is tilted."""
     now, correction = np.asarray(now, float), np.asarray(correction, float)
     width = min(held.grip['width'], PlanConfig.max_opening - 2)
     reach, floor_z = geo.tip_offset(width)[0], geo.FLOOR_Z + correction[2]
     hangs = held.target[2] - geo.FLOOR_Z                         # the object stood on the floor when it was gripped
-    thing = _held_object(held, width, hangs)
+    thing = _held_object(held, width, hangs, max(25.0, held.grip['length'] / 2)) if level else _held_object(held, width, hangs)
     # Everything the arm is sent to is shifted by the correction, so the rim is, too
     rim_seen = rim
     rim = rim.moved(shift=correction[:2])
@@ -201,11 +208,12 @@ def _plan_put_into(held, rim, now, correction, cfg, with_way, over_rim, clear):
 
     free = _Clear(thing, rim, reach, floor_z, lift, clear, clear)
 
-    closing = np.array([math.cos(rim.direction), math.sin(rim.direction), 0.0])
+    across = rim.direction + (math.pi / 2 if level else 0.0)
+    closing = np.array([math.cos(across), math.sin(across), 0.0])
     start = np.array(held.path[1], float)
     start[4] = now[4]
     plan = GripPlan(held.grip, top=held.top, close_pulse=held.close_pulse, image_pulses=held.image_pulses,
-                    highest_z=held.highest_z, closing_deg=math.degrees(rim.direction) % 180, free=replace(free, above=5.0, beside=5.0))
+                    highest_z=held.highest_z, closing_deg=math.degrees(across) % 180, free=replace(free, above=5.0, beside=5.0))
     sidewards = rim.sidewards()
     middle = rim.opening / 2 if rim.opening else cfg.behind_edge
     reason, ways, blocked = 'out of reach', None, 0

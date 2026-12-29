@@ -18,7 +18,9 @@ POLL = 0.05          # s between two looks at whether to stop waiting
 
 def _start():
     signal.signal(signal.SIGINT, signal.SIG_IGN)     # Ctrl+C is for the panel, close() ends the worker
-    import jetauto_panel.grip.plan                   # noqa: F401, so that the first plan does not wait for it
+    # so that the first plan does not wait for them
+    import jetauto_panel.grip.plan                   # noqa: F401
+    import jetauto_panel.navigation.tidy             # noqa: F401
 
 
 class Planner:

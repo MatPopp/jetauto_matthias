@@ -1,5 +1,6 @@
 """"Tidy area" (navigation/tidy.py): what comes next, retries and pauses with a simulated chain, and one run with the real chain in
 the simulated world. No ROS runs and nothing moves."""
+import dataclasses
 import math
 import threading
 import time
@@ -10,6 +11,7 @@ from unittest import mock
 import numpy as np
 
 from jetauto_panel.grip import grip_object as go
+from jetauto_panel.grip.planner import Planner
 from jetauto_panel.navigation import into_closest as ic
 from jetauto_panel.navigation import tidy as td
 from jetauto_panel.navigation.annotations import CONTAINER, OBJECT, AnnotationStore
@@ -24,6 +26,7 @@ class Chain:
     running, thread, hold_off = False, None, staticmethod(lambda: '')
     text = outcome = reason = ''
     box = stood = gripped = None
+    blocked = False
 
     def __init__(self, store):
         self.store, self.fails, self.log, self.at, self.slow = store, {}, [], (0.0, 0.0, 0.0), 0.02
@@ -34,9 +37,18 @@ class Chain:
                                           node=types.SimpleNamespace(get_logger=lambda: types.SimpleNamespace(info=lambda t: None)))
         self.nav = types.SimpleNamespace(place=lambda: self.at, check=self.check_nav)
         self.mapping = types.SimpleNamespace(mode='2D', state='running')
-        self.click = types.SimpleNamespace(K=K)
+        self.click, self.planner = types.SimpleNamespace(K=K), Planner()
         self.size, self.map = lambda: (640, 400), ic.Room(room())
         self.room, self.robot = lambda: self.map, lambda: self.at
+
+    def goes_on(self, on):
+        pass
+
+    def owed(self):
+        return 0.0
+
+    def back_off(self):
+        pass
 
     def check_nav(self, pose):
         if self.no_nav:
@@ -175,28 +187,61 @@ class Tidying(unittest.TestCase):
         self.assertIsNone(self.store.tidied)
 
     def test_a_new_thing_is_left_alone_for_a_moment(self):
-        with mock.patch.object(td, 'SETTLED', 3.0):
+        with mock.patch.object(td, 'SETTLED', 1.5):
             self.tidy.start(self.area)
             time.sleep(0.5)
             self.assertEqual(self.chain.log, [])
-            self.now = 3.1
+            self.now = 1.6
             self.until(lambda: self.tidy.done == 2)
 
+    def test_the_moment_begins_again_if_the_thing_is_moved(self):
+        with mock.patch.object(td, 'SETTLED', 1.5):
+            self.tidy.area = self.area
+            self.assertIsNone(self.tidy.next_thing())
+            self.now, thing = 1.0, self.tidy.things()[0]
+            shift = lambda by: self.store.markers.update({thing.id: dataclasses.replace(thing, x=thing.x + by)})
+            shift(0.02)                                          # measured better
+            self.tidy.notice()
+            shift(0.12)                                          # somebody has moved it
+            self.tidy.notice()
+            self.now = 1.6
+            self.assertNotIn(self.tidy.next_thing().id, (None, thing.id))
+            since = {i: since for i, (_, since) in self.tidy.since.items()}
+            self.assertEqual((since.pop(thing.id), set(since.values())), (1.0, {0.0}))
+
+    def test_the_moment_also_passes_while_something_else_is_done(self):
+        with mock.patch.object(td, 'SETTLED', 1.5):
+            self.tidy.start(self.area)
+            self.now, self.chain.slow = 1.6, 0.6
+            self.until(lambda: self.chain.running)
+            add(self.store, marker(9, OBJECT, 0.9, -0.3))
+            new = next(m.id for m in self.store.markers.values() if m.key == '9')
+            self.until(lambda: new in self.tidy.since)
+            self.assertTrue(self.chain.running)
+
     def test_tries_again_later_and_later(self):
-        self.chain.fails['grip', '1'] = 4
+        self.chain.fails['grip', '1'] = 3
         self.tidy.start(self.area)
         self.until(self.waiting)
         tries = lambda: self.chain.log.count(('grip', '1'))
         self.assertEqual((tries(), self.tidy.done), (1, 1))
         self.assertIn('1 waits for a retry', self.tidy.status())
-        for wait, count in ((60, 2), (120, 3), (300, 4), (300, 5)):
+        for wait, count in ((60, 2), (120, 3)):
             self.now += wait - 1
             time.sleep(0.15)
             self.assertEqual(tries(), count - 1)
             self.now += 2
             # written down, not only tried
-            self.until(lambda: tries() == count and (count == 5 or self.tidy.failures.places[0][2] == count))
+            self.until(lambda: tries() == count and self.tidy.failures.places[0][2] == count)
+        # then it is left alone, until somebody moves it
+        self.now += 5000
+        time.sleep(0.2)
+        self.assertEqual(tries(), 3)
+        self.assertIn('1 left alone until moved (did not work)', self.tidy.status())
+        self.store.forget_marker(next(m.id for m in self.store.markers.values() if m.key == '1'))
+        add(self.store, marker(7, OBJECT, 1.0, 0.2))
         self.until(lambda: self.tidy.done == 2)
+        self.assertNotIn('left alone', self.tidy.status())
 
     def test_other_side_then_the_next_container(self):
         self.chain.fails['put', '8'] = 2
@@ -205,11 +250,12 @@ class Tidying(unittest.TestCase):
         self.assertEqual(self.chain.log[:4], [('grip', '1'), ('put', '8', ''), ('put', '8', 'other side'), ('put', '9', '')])
 
     def test_no_container_works(self):
-        self.chain.fails.update({('put', '8'): 2, ('put', '9'): 2})
+        self.chain.fails.update({('put', '8'): 4, ('put', '9'): 4})
         self.store.delete_marker(next(m.id for m in self.store.markers.values() if m.key == '2'))
         self.tidy.start(self.area)
         self.until(self.waiting)
-        self.assertEqual([e[0] for e in self.actions()], ['grip', 'put', 'put', 'put', 'put', 'floor'])
+        self.assertEqual([e[0] for e in self.actions()], ['grip'] + 8 * ['put'] + ['floor'])
+        self.assertEqual(self.chain.log[5], 'look')              # it has looked over the area before the second round
         x, y = self.actions()[-1][1:]
         self.assertTrue(self.area.contains(x, y))
         self.assertIn('1 waits for a retry', self.tidy.status())
@@ -229,7 +275,7 @@ class Tidying(unittest.TestCase):
         self.assertEqual(sum(e[0] == 'floor' for e in self.actions()), 4)          # 2 minutes now
 
     def test_no_place_to_put_it_down(self):
-        self.chain.fails.update({('put', '8'): 2, ('put', '9'): 2})
+        self.chain.fails.update({('put', '8'): 99, ('put', '9'): 99})
         places = [[], [], [(1.0, 0.5)]]
         with mock.patch.object(td, 'places_to_put', lambda *a: places.pop(0) if places else [(1.0, 0.5)]):
             self.tidy.start(self.area)
@@ -309,7 +355,7 @@ class Tidying(unittest.TestCase):
 
     def test_refused(self):
         def held():
-            self.chain.grip.held = object()
+            self.chain.grip.held = types.SimpleNamespace(grip={})
 
         def running():
             self.chain.running = True
@@ -324,7 +370,7 @@ class Tidying(unittest.TestCase):
 class Places(unittest.TestCase):
     def setUp(self):
         self.store = AnnotationStore()
-        self.in_view = td.seen_floor(K, (640, 400))
+        self.in_view = td.SeenFloor(K, (640, 400))
 
     def test_looks_at_the_area_and_not_at_a_wall(self):
         area = self.store.add_area('rect', [(1.0, 0.0), (1.8, 0.8)])
