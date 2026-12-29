@@ -37,6 +37,7 @@ OBJECT_TOP = 120.0
 RIM = 25.0               # a lower rim is none
 NARROWEST, WIDEST = 80.0, 700.0
 LOWEST_BOX = 35.0        # a lower container is none: a patch of the floor 3 cm high was one. A real bowl of 21 x 20 cm: 38 - 47
+LOW_BOX, FILLED = 60.0, 0.85      # a container lower than this fills so much of its convex outline in the image
 BESIDE_WALL = 20.0       # looking through the opening counts this far inside of the outline
 LID = 10.0               # within this height of the rim: a lid
 OPEN = 0.12              # share of the views that have to go through the plane of the rim
@@ -44,6 +45,8 @@ FINER = (12.0, 6.0, 3.0) # mm: what is as high as furniture is cut again with sm
 CLOSE_UP, READINGS = 400.0, 0.5   # mm from the camera, share of its pixels with a reading: then its height is right
 COLORED = 25.0           # difference in color (not in brightness: shadows, wood grain) to the floor around it. Pens 29 - 77, grain 23
 COVERED = 60.0, 12, 0.04 # mm something is nearer to the camera beside a container, pixels from its edge, share of its edge
+BEHIND = 40, 5, 0.5, 3, 0.03 # pixels around a container that are looked at, pixels its region grows, share of a surface inside of it,
+                             # cm (cells) between parts that belong together, share of the points that counts
 FAR_RAISED = 0.0105      # beyond 1 m, an object is higher than this share of its distance: unevenness is not
 
 
@@ -322,6 +325,48 @@ def describe(mask, view, score=1.0, label='', expected=None, in_color=False, loo
         else:
             find.why = 'closed' if find.openness is not None else 'unclear'
     return find
+
+
+def concave(mask):
+    """Two toys side by side are one region for the network now and then, and what is between them looks like an inside: a "container" 4 cm
+    high. A bowl fills its outline (0.95 - 1.0 in all scenes), they do not (0.40 - 0.71)."""
+    outline = cv2.convexHull(np.argwhere(mask).astype(np.float32))
+    return np.count_nonzero(mask) < FILLED * cv2.contourArea(outline)
+
+
+def without_background(find, view):
+    """The outline of a container from an image network reaches some pixels beyond its far edge: few, but they lie on the wall behind it, and
+    34 cm became 55 (recordings/boxes/run_1230_0157: 22 % of the views of one box, 71 % of the other). Pixels without a jump in depth to what is
+    mostly outside of the region are none of its own, nor are a few that lie apart from the others."""
+    around, grown, share, gap, few = BEHIND
+    rows, columns = np.flatnonzero(find.mask.any(1)), np.flatnonzero(find.mask.any(0))
+    window = tuple(slice(max(0, i[0] - around), i[-1] + around + 1) for i in (rows, columns))
+    view, mask = view.window(*window), find.mask[window]
+    near = cv2.dilate(mask.astype(np.uint8), np.ones((grown, grown), np.uint8)) > 0
+    raised = _raised(view)
+    own = mask & view.valid & (np.nan_to_num(view.height) > 4)
+    for step in FINER:
+        labels = _split(view, raised, step)
+        size = np.bincount(labels.ravel())
+        outside = np.bincount(labels[near], minlength=len(size)) < share * size
+        outside[0] = False
+        own &= ~outside[labels]
+    points = view.xy[own]
+    if len(points) < 50:
+        return
+    cells = ((points - points.min(0)) / 10).astype(int) + 4                 # seen from above, in cm
+    plan = np.zeros(cells.max(0) + 5, np.uint8)
+    plan[tuple(cells.T)] = 1
+    labels = cv2.connectedComponents(cv2.dilate(plan, np.ones((gap, gap), np.uint8)))[1][tuple(cells.T)]
+    points = points[(np.bincount(labels) > few * len(labels))[labels]]
+    low, high = np.percentile(points, [1, 99], axis=0)
+    points = points[((points >= low) & (points <= high)).all(1)].astype(np.float32)
+    center, sides, _ = cv2.minAreaRect(points)
+    if min(sides) < NARROWEST / 2:                                          # only its front is left
+        return
+    find.center, find.size = tuple(map(float, center)), (float(max(sides)), float(min(sides)))
+    find.outline = cv2.convexHull(points)[:, 0].round(1).tolist()
+    find.distance = float(np.hypot(*center))
 
 
 def find_things(view):

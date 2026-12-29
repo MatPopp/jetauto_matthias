@@ -13,7 +13,7 @@ import sys
 import cv2
 import numpy as np
 
-from jetauto_panel.search.finder import CONTAINER, LOWEST, OBJECT, describe, flat_thing, measured_close
+from jetauto_panel.search.finder import CONTAINER, LOW_BOX, LOWEST, OBJECT, concave, describe, flat_thing, measured_close, without_background
 
 MODELS = os.path.expanduser('~/third_party/search_models')
 WEIGHTS = 'yoloe-26s-seg-pf.pt'
@@ -30,6 +30,10 @@ def measure(regions, view, rgb=None, holding=False):
         find = describe(mask, view, float(score), label, in_color=True, loose=True)
         if np.percentile(view.height[mask & view.valid], 5) > HIGH:
             find.kind, find.why = None, 'not on the floor'
+        if find.kind == CONTAINER and find.height < LOW_BOX and concave(mask):
+            find.kind, find.why = None, 'unclear'
+        if find.kind == CONTAINER:
+            without_background(find, view)
         finds.append(find)
     finds = thin_out(finds)
     for find in finds:
