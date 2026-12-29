@@ -27,13 +27,15 @@ from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
+from rclpy.serialization import deserialize_message
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image
+from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from servo_controller_msgs.msg import ServoStateList
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from jetauto_panel.search import lidar_box
 from jetauto_panel.search.floor import NoFloor, View
 from jetauto_panel.search.memory import Memory
 from jetauto_panel.search.search_link import KEPT, KNOWN_TOPIC, STATE_TOPIC
@@ -49,6 +51,8 @@ ARM_STILL, ARM_STEP = 0.5, 5  # s without the arm moving more than this many ser
 CLOSED = 250                 # servo 10 (200: open): it may hold something, then
 HELD_THINGS = 260.0          # mm: what is nearer to the camera belongs to that, as in grip/put_into.py
 MAX_AGE = 2.0                # s, an older transform does not count: its sender has ended
+IMAGE_LATE, SCAN_LATE = 0.041, 0.018     # s, the stamps come so much later than the odometry (recordings/boxes/run_1230_0157): 2 cm when turning
+FOLLOW = 0.25                # s between looks at the walls of the boxes with the lidar
 NEWEST = QoSProfile(history=QoSHistoryPolicy.KEEP_LAST, depth=1, reliability=QoSReliabilityPolicy.BEST_EFFORT)
 
 
@@ -80,6 +84,8 @@ class SearchNode(Node):
         self.create_subscription(CameraInfo, '/depth_cam/rgb0/camera_info', self.on_info, NEWEST)
         self.create_subscription(Image, '/depth_cam/rgb0/image_raw', lambda m: self.on_image('rgb', m), NEWEST)
         self.create_subscription(Image, '/depth_cam/depth0/image_raw', lambda m: self.on_image('depth', m), NEWEST)
+        self.scan, self.followed = None, 0.0
+        self.create_subscription(LaserScan, '/scan', self.on_scan, NEWEST, raw=True)
         self.create_subscription(ServoStateList, '/controller_manager/servo_states', self.on_servos, NEWEST)
         self.create_subscription(Odometry, '/odom', self.on_odom, NEWEST)
         self.create_subscription(String, KNOWN_TOPIC, self.on_known, KEPT)
@@ -98,6 +104,9 @@ class SearchNode(Node):
     def on_image(self, kind, msg):
         if self.on:
             self.recent[kind].append(msg)
+
+    def on_scan(self, raw):
+        self.scan = raw                      # unpacked only when it is used
 
     def on_servos(self, msg):
         positions = {s.id: s.position for s in msg.servo_state}
@@ -156,7 +165,7 @@ class SearchNode(Node):
                     yield rgb, depth
                     break
 
-    def pose(self, stamp):
+    def pose(self, stamp, late=IMAGE_LATE):
         """(frame, (x, y, yaw)) of the robot when the image was taken, None if unknown."""
         frame = ODOM
         try:
@@ -165,7 +174,7 @@ class SearchNode(Node):
                 frame = MAP
         except TransformException:
             pass
-        for when in (Time.from_msg(stamp), Time()):        # the newest one if the map's is not there yet
+        for when in (Time.from_msg(stamp) - Duration(seconds=late), Time()):        # the newest one if the map's is not there yet
             try:
                 t = self.tf.lookup_transform(frame, BASE, when)
             except TransformException:
@@ -175,6 +184,22 @@ class SearchNode(Node):
             p, q = t.transform.translation, t.transform.rotation
             return frame, (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2)))
         return None
+
+    def follow(self):
+        """The boxes to where the lidar sees them, also while the arm moves or the camera looks somewhere else."""
+        raw, now = self.scan, time.monotonic()
+        if raw is None or now - self.followed < FOLLOW or self.speed[0] > FASTEST or self.speed[1] > TURNING:
+            return
+        self.scan, self.followed = None, now
+        scan = deserialize_message(raw, LaserScan)
+        where = self.pose(scan.header.stamp, SCAN_LATE)
+        if where is None:
+            return
+        walls = lidar_box.points(scan.ranges, scan.angle_min, scan.angle_increment)
+        with self.memory_lock:
+            if where[0] == self.frame and self.known.get('frame') in (None, self.frame) and not self.known.get('wait') and \
+                    self.memory.follow(walls, where[1]):
+                self.send()
 
     def look(self, detector):
         """One image: True if it was used."""
@@ -258,6 +283,7 @@ class SearchNode(Node):
                 self.tell('searching')
             started = time.monotonic()
             try:
+                self.follow()
                 used = self.look(detector)
             except Exception as e:
                 if not rclpy.ok():

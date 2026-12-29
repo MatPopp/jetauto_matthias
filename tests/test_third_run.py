@@ -212,11 +212,18 @@ class LargerMark(unittest.TestCase):
         entry.add(self.cut(0.60))
         self.assertAlmostEqual(entry.size[0], 0.33, delta=0.03)
 
-    def test_two_do(self):
+    def test_cut_off_ones_never_do(self):
+        """Since 2026-12-30 only views that show all of a box tell its size."""
         entry = self.entry()
-        entry.views = [replace(v, cut=('left', 'right')) for v in entry.views]
-        entry.add(self.cut(0.60))
-        entry.add(self.cut(0.60))
+        for _ in range(4):
+            entry.add(self.cut(0.60))
+        self.assertAlmostEqual(entry.size[0], 0.33, delta=0.03)
+
+    def test_five_whole_ones_do(self):
+        """Another box stands there now."""
+        entry = self.entry()
+        for _ in range(6):
+            entry.add(self.seen(0.0, 0.60))
         self.assertAlmostEqual(entry.size[0], 0.60, delta=0.03)
 
 

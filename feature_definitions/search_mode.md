@@ -108,3 +108,17 @@ a round container keeps its shape. Views from nearer than 33 cm, or cut off and 
 - **A container goes** when at least half of its place shows floor in 5 images, and nothing stands there that belongs to no other container.
   Before, nothing at all could be in the way, which was never so between two boxes. The second condition keeps real ones whose mark is
   some cm off. Replayed with the recording: the false box goes, both real ones stay.
+
+### Place and size of boxes (2026-12-30, seventh run and `recordings/boxes/run_1230_0157`)
+
+- **Outline:** the region of the network reaches a few pixels beyond the far edge of a box, onto the wall behind it: 55 instead of 34 cm in single
+  images. What lies clearly further back than the box is taken out with the depth image (`finder.without_background`, 25 ms per box).
+- **Size of a box:** the middle of the views that show all of it. One that is cut off never changes it, it only tells the place, with the edges it
+  shows. The 15 newest views tell the place. Another size counts after five views that agree. Round containers as before.
+- **Lidar:** four times a second, also while the arm moves, boxes higher than 15 cm go to where the lidar sees two of their walls, by 10 cm at most
+  (`search/lidar_box.py`, 3 ms). If all boxes in view move alike, the map has moved: the things within 1.5 m go along. Objects were seen 3 instead of 7 cm
+  beside their place, boxes 1.5 instead of 5 cm (median of the recording).
+- **Angle between camera and lidar:** 3.0 degrees. The camera is the one that is turned (lidar and odometry agree within 0.5 degrees), with the arm. The lidar
+  is converted to the camera (`lidar_box.MOUNT`), because gripping depends on it.
+- **Times:** images come 41 ms, scans 18 ms later than the odometry says.
+- **False low boxes:** a container lower than 6 cm has to fill 85 % of its convex outline. Two toys fill 40 - 71 %, real bowls 95 %.

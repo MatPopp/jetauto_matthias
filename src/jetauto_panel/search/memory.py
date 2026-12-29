@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from jetauto_panel.search import lidar_box
 from jetauto_panel.search.finder import CONTAINER, LOWEST, LOWEST_BOX, OBJECT, RAISED, RAISED_PER_MM, TOO_HIGH, junk, \
     partly_covered
 
@@ -36,6 +37,9 @@ AGREE, MOVED = 5, 0.08       # the newest views count alone, m: against older on
 CLOSE = 0.33                 # m from its edge: from nearer the camera sees only a part of a container, over its rim
 PART = 0.4                   # share of the area of the mark: a view that is cut off and smaller shows only a part, too
 GROWS, ALIKE = 0.10, 0.06    # m a mark becomes larger at once: only if the next image shows it, too, and so large
+FOLLOWS = 1.5            # m around a box: the things there move with it if the lidar sees it somewhere else, since the map has moved then
+PLACE = 15                # so many of the newest views tell where a box is
+TOGETHER = 0.03          # m, two boxes have to move alike for that
 BOX = 0.85                   # share of the smallest rectangle around it that a rectangular container fills, a round one 0.79
 SAMPLES = 25
 SHIFT, TURN = 0.25, math.radians(6)          # m, rad: the pose is corrected by this much at most
@@ -153,6 +157,9 @@ class Entry:
         best = min(self.recent, key=lambda r: r.distance)
         self.outline = best.outline + (self.center - best.center)
 
+    def is_box(self):
+        return len(self.outline) > 2 and area(self.outline) > BOX * float(np.prod(np.ptp(self.outline @ self.axes().T, axis=0)))
+
     def absorb(self, other):
         """The other entry turned out to be the same thing."""
         self.seen += other.seen
@@ -163,6 +170,12 @@ class Entry:
             now, sure = edges(self.views, axes)
             views = [v for v in views if not differs(v, now, sure, axes)]
         self.views = (views + self.views)[-VIEWS:]
+
+    def shift(self, way):
+        """The map has moved, or the thing: with all that is known about where it is."""
+        for s in {id(s): s for s in [*self.views, *self.recent]}.values():
+            s.center, s.outline = s.center + way, s.outline + way
+        self.center, self.outline = self.center + way, self.outline + way
 
     # ------- the outline of a container
 
@@ -186,6 +199,9 @@ class Entry:
             self.views = [v for v in self.views if v is not worst]
         axes = self.axes()
         (low, high), _ = edges(self.views, axes)
+        size = usual_size(self.views, axes)
+        if size is not None:
+            low, high = place_of_size(self.views, axes, size)
         best = min(self.views, key=lambda v: (v.known, not v.box, 'left' in v.cut or 'right' in v.cut, v.distance))
         if best.box:
             outline = np.array([low, (high[0], low[1]), high, (low[0], high[1])])
@@ -224,6 +240,37 @@ def shown(view, axes):
             continue
         ok &= np.array([-(axes @ ways[name]), axes @ ways[name]]) < 0.5
     return values, ok
+
+
+def usual_size(views, axes):
+    """Size along both axes, None without enough views that show all of a box. A robot that does not know exactly where it is sees a box in
+    a wrong place, but as large as it is. The edges of many places together gave 55 instead of 34 cm for four minutes (2026-12-30)."""
+    whole = [v for v in views if v.whole and v.box and not v.known]
+    if len(whole) < SEEN:
+        whole += [v for v in views if v.known and v.box]
+        if len(whole) < SEEN:
+            return None
+    sizes = np.array([np.ptp(v.outline @ axes.T, axis=0) for v in whole])
+    weights = [1 / max(0.3, v.distance) ** 2 for v in whole]
+    return np.array([weighted_median(sizes[:, i], weights) for i in (0, 1)])
+
+
+def place_of_size(views, axes, size):
+    """(low, high) of something so large: where the newest views have it. One that is cut off counts with the edges it shows."""
+    result = []
+    for i in (0, 1):
+        middles = []
+        for v in reversed(views):
+            values, ok = shown(v, axes)
+            seen = [values[j, i] + (0.5 - j) * size[i] for j in (0, 1) if ok[j, i]]
+            if seen:
+                # Is only a part of it seen, the nearer edge is the right one
+                middles.append((float(np.mean(seen)), 1 / max(0.3, v.distance) ** 2))
+            if len(middles) == PLACE:
+                break
+        middle = weighted_median(*zip(*middles)) if middles else np.mean([np.mean(shown(v, axes)[0][:, i]) for v in views])
+        result.append((middle - size[i] / 2, middle + size[i] / 2))
+    return np.array(result).T
 
 
 def edges(views, axes):
@@ -326,6 +373,35 @@ class Memory:
                     entry.empty += 1
         self.entries = [e for e in self.entries if e.empty < (EMPTY if e.seen >= SEEN else 2)]
         self._join(matched)
+
+    def follow(self, walls, pose):
+        """The boxes to where the lidar sees their walls, and the things around them along. walls: its points (n, 2) in m, in the frame of
+        the robot, which stands at pose. The camera need not look there. Returns if something has moved.
+
+        The odometry is up to 10 % off, so what was noted lay up to 15 cm beside its place in the map after half a minute."""
+        ways = []
+        for entry in self.noted():
+            if entry.kind != CONTAINER or entry.height < lidar_box.LOWEST or not entry.is_box():
+                continue
+            axes = entry.axes()
+            along = entry.outline @ axes.T
+            found = lidar_box.fit(walls, to_base([entry.center], pose)[0] / 1000, math.atan2(axes[0, 1], axes[0, 0]) - pose[2],
+                                  np.ptp(along, axis=0))
+            if found is None or found[2] < 2:                # one wall alone does not tell where it is along it
+                continue
+            way = to_map([np.multiply(found[0], 1000)], pose)[0] - entry.center
+            if any(e is not entry and e.kind == CONTAINER and overlap(entry.outline + way, e.outline) > 0.1 +
+                   overlap(entry.outline, e.outline) for e in self.noted()):
+                continue                                     # that is the box beside it
+            entry.shift(way)
+            ways.append((entry, way))
+        if not ways or any(np.hypot(*(way - ways[0][1])) > TOGETHER for _, way in ways):
+            return bool(ways)
+        way = np.mean([way for _, way in ways], axis=0)
+        for other in self.entries:
+            if not any(other is e for e, _ in ways) and min(np.hypot(*(other.center - e.center)) for e, _ in ways) < FOLLOWS:
+                other.shift(way)
+        return True
 
     @staticmethod
     def _flat_and_near(find):
