@@ -1,7 +1,6 @@
 # Put into closest container
 
-State: in progress. Worked for some objects on the robot. The way to the object has been made simpler since
-then, that is not yet tried.
+State: done, works on the robot (ninth run, 2026-12-30: 13 objects put away in 11 minutes). Known faults: "Open" at the end.
 
 ## Goal
 
@@ -38,9 +37,8 @@ The line above the map says what it is doing and how it ended.
 
 ## Quicker and smoother, in stages
 
-State: tried on the robot twice on 2026-12-29 (stage 4), what came out of the second run is only simulated yet (`tools/tidy_sim.py`). The panel starts with stage 1. For another one:
-`TIDY_STEPS=3` before the command that starts the panel. Each stage contains those before it. A stage becomes the default when it
-is accepted on the robot.
+State: all stages work on the robot, the panel starts with stage 4. For a lower one, to find a fault: `TIDY_STEPS=1` before the command
+that starts the panel. Each stage contains those before it.
 
 | Stage | What is different |
 |---|---|
@@ -309,10 +307,19 @@ Recorded situations as tests: `tests/test_seventh_run.py`, `test_by_color.py`, `
 - **It gets away from what it touches.** In the simulation it stood 1 mm in a box, and every way was blocked, also back.
 
 Simulated, same six scenes before and after: 14.2 -> 9.6 s from the grip until it lets go (median), 29.6 -> 25.3 s per object. 65 of 65 objects put away
-in twelve scenes. Not tried on the robot yet.
+in twelve scenes.
 
-**Open:** right after backing off, the robot drives sideways and turns at the same time, and a corner can get up to 4 cm into the box (4 - 7 of 100 random
-cases, before these changes, too). `drive/navigate.py` checks driving and turning one by one, and from where the robot is, not from where it will be.
+**Ninth run (2026-12-30, not recorded, from the log of the panel):** 13 objects put in, 47 s each. From the grip until it was put in 15.1 s (median, the session before
+21.1 s), 12 of 13 plans made on the way fitted. The first two took 45 and 60 s, as the way to the container was blocked. One object slipped from the gripper three times before it held.
+
+**Open**, found and not changed:
+
+- **A corner can touch the box:** right after backing off, the robot drives sideways and turns at the same time, and a corner can get up to 4 cm into the box (4 - 7 of 100 random
+  cases of a simulation, before these changes, too). `drive/navigate.py` checks driving and turning one by one, and from where the robot is, not from where
+  it will be. Checked from where it is 0.6 s later, no corner touched in 240 cases, and it took no longer.
+- **Marks without an object**, 5 times in the ninth run "Nothing lies at the place": an object can have two marks and only one is removed after the grip,
+  and old marks shift when the map is corrected. It then goes on with the next object.
+- The camera and the arm are turned by 3 degrees against the lidar, and the odometry counts 10 % too much sideways (in Hiwonder's code).
 
 Recorded situations as tests: `tests/test_eighth_run.py`. A known box, one that is gone, and one with things before it: `tests/test_in_one_go.py`.
 

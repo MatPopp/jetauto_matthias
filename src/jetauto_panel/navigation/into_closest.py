@@ -104,9 +104,9 @@ WALL = 60.0                  # mm from where the map has the front of a box: the
 FLAP = 20.0                  # mm a part of the rim is higher than the rest: a flap that stands up. 5 without
 STILL = 2.0                  # servo steps the arm may move between two images that are used
 TURNING = 0.10               # m of way that turning by 1 rad is worth
-# How much of the smooth way (plan of 2026-12-28) is used, for trying it on the robot step by step: 1 planning only, 2 short
+# How much of the smooth way (plan of 2026-12-28) is used, less of it for finding a fault: 1 planning only, 2 short
 # drives without Nav2, 3 from the grip into the container in one go, 4 on to the next thing without backing off first
-STEPS = int(os.environ.get('TIDY_STEPS', 1))
+STEPS = int(os.environ.get('TIDY_STEPS', 4))
 DONE, NOT_GRIPPED, NOT_PUT, STOPPED, PAUSED = 'done', 'not gripped', 'not put', 'stopped', 'paused'       # outcome
 FINGERS = 0.057              # m the fingers open: a thing that is longer is only gripped across,
 LONGISH = 1.3                # if it is so many times as long as wide

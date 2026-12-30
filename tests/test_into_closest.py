@@ -273,6 +273,7 @@ class World:
         self.mapping = types.SimpleNamespace(mode='2D', state='running')
         self.action = ic.IntoClosest(self.store, types.SimpleNamespace(map_msg=room()), self.nav, self.grip, self.click,
                                      self.actions, self.mapping)
+        self.action.steps = 1                  # what the fakes here can do. All stages: tools/tidy_sim.py, test_in_one_go.py
 
     def run(self, name, action):
         if not self.grip.busy.acquire(blocking=False):

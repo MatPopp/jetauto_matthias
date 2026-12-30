@@ -189,6 +189,12 @@ The view "2D map" shows the map with the robot and the lidar points.
   metre. **It may back up slowly, and the lidar does not look backwards.** STOP, "Stop" beside the map, a drive joystick
   or keyboard control end it. Nav2, its relay and the map cleaner start with the mapping, their output is in `/tmp/jetauto_nav2.log`. In a 2D
   mapping, what you take away leaves the map as soon as the lidar looks through its place.
+- **Search** (switch beside the map): while the robot drives, it finds objects on the floor and open containers and notes them in the map
+  ([how](feature_definitions/search_mode.md)).
+- **"Put into closest container"** (right click on an object) and **"Tidy area"** (right click in an area): the robot fetches one object, or all
+  of the area one after the other, and puts them into the closest container ([one object](feature_definitions/put_into_closest.md),
+  [an area](feature_definitions/tidy_area.md)). **It drives and moves the arm by itself**, tidying until it is stopped: "Stop" beside the map, STOP, a joystick
+  or keyboard control. Stay near it: when it backs off from a container and turns, a corner can touch the container.
 - "Save as" writes `NAME.pgm` and `NAME.yaml` to `~/ros2_ws/src/slam/maps`, after a 3D mapping also the database to
   `~/.ros/rtabmap_maps/NAME.db`. Existing maps are never overwritten. A map that is not saved is lost when the panel ends.
 - RTAB-Map deletes its last database `~/.ros/rtabmap.db` at every start. The panel copies it to `~/.ros/rtabmap_backups` before,
@@ -227,11 +233,14 @@ Plan and state: [navigation_panel.md](feature_definitions/navigation_panel.md)
   - `tracking/`: `click_target*.py` turn a click in the RGB pane into a position in robot coordinates,
     `object_tracker.py` and `object_follower.py` follow that object in the image and in the odom frame
   - `grip/`: grip suggestions and gripping, `grip_object.py` finds the grips of the clicked object and grips it ("Grip Object")
-  - `navigation/`: the maps and the 3D view
+  - `navigation/`: the maps and the 3D view, `into_closest.py` ("Put into closest container"), `tidy.py` ("Tidy area")
+  - `search/`: finds objects and containers in the camera image and keeps their places (`memory.py`), `lidar_box.py` places boxes with the lidar
 - `tools/`: measurements on the real robot. `approach_record.py FOLDER` records a drive (commands, odometry, gyro, servos,
   camera; it only listens). `arm_trace.py` **moves the arm**.
   `floor_test.py` and `ball_calibration.py` calibrate the arm and **move it** ([how to](tools/ARM_CALIBRATION.md)).
+  `tidy_sim.py` simulates tidying, nothing moves. `record_tidying.py` and `record_boxes.py` record a run, they only listen.
 - `tests/`: automated tests with a simulated robot
+- `recordings/`: list of the recorded runs and what came from them ([index](recordings/README.md)), the recordings are not in git
 - `config/`, `data/`: stored settings, example images
 - `feature_definitions/`: what is planned, in steps that can be checked by hand ([index](feature_definitions/README.md))
 - `examples/`: old snippets

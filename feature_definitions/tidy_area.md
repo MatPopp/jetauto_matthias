@@ -1,6 +1,6 @@
 # Tidy area
 
-State: built, works on the robot (2026-12-28). The single checks below are not all confirmed.
+State: implemented, works on the robot (last run 2026-12-30). The single checks below are not all confirmed.
 
 ## Goal and use case
 
