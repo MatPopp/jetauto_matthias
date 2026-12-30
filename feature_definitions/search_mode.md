@@ -73,9 +73,9 @@ Load, measured on 2026-12-28 with the panel and 2D mapping running (search off /
 on purpose): processor 53 % / 68 % of all 8 cores, graphics unit 39 to 42 % / 45 %. The search process itself takes about
 1.9 cores and 1.5 GB of memory.
 
-To try it, with the panel of `~/jetauto_matthias` ended:
+To try it:
 
-    cd ~/jetauto_search_mode && source ~/.zshrc && PYTHONPATH=src:$PYTHONPATH ~/jetauto_matthias/.venv/bin/python -m jetauto_panel
+    cd ~/jetauto_matthias && .venv/bin/python -m jetauto_panel
 
 You check: start mapping, switch on "Search", drive around. Every thing appears once, at most 10 cm off. A second round
 adds no duplicates. A thing taken away disappears when you look there again, a marker placed by hand stays.
